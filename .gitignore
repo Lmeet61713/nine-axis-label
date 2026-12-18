@@ -1,0 +1,37 @@
+# dependencies
+node_modules/
+.pnpm-store/
+
+# builds and caches
+dist/
+build/
+coverage/
+*.tsbuildinfo
+.vite/
+.cache/
+__pycache__/
+*.pyc
+.venv/
+
+# env and secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# runtime data, media, exports, models, logs (never commit real data)
+data/
+media/
+exports/
+models/
+logs/
+*.log
+*.mp4
+*.mov
+*.avi
+*.mkv
+
+# OS
+.DS_Store
+Thumbs.db
