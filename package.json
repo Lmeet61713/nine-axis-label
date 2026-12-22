@@ -1,0 +1,19 @@
+{
+  "name": "nine-axis-label",
+  "version": "0.1.0",
+  "private": true,
+  "description": "犬类行为视频标注管理系统（nine-axis-label）",
+  "packageManager": "pnpm@11.7.0",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "dev": "pnpm --filter @nine-axis-label/shared build && concurrently -k -n api,web -c blue,green \"pnpm --filter @nine-axis-label/api dev\" \"pnpm --filter @nine-axis-label/web dev\"",
+    "build": "pnpm --filter @nine-axis-label/shared build && pnpm --filter @nine-axis-label/api build && pnpm --filter @nine-axis-label/web build && pnpm --filter @nine-axis-label/worker build",
+    "test": "pnpm --filter @nine-axis-label/shared build && pnpm --filter @nine-axis-label/api test",
+    "typecheck": "pnpm --filter @nine-axis-label/shared build && pnpm --filter @nine-axis-label/shared typecheck && pnpm --filter @nine-axis-label/api typecheck && pnpm --filter @nine-axis-label/web typecheck && pnpm --filter @nine-axis-label/worker typecheck"
+  },
+  "devDependencies": {
+    "concurrently": "^10.1.0"
+  }
+}

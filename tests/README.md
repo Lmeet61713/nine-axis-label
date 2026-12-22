@@ -1,11 +1,11 @@
 # tests
-> 状态：规划中（尚未实现，当前为空）
+> 状态：本目录仍为规划空目录；当前实际测试在 `apps/api/test`（health 3 项 + core-schema 9 项 = 12 passed），后续集成/E2E 测试再落本目录
 
 ## 目的
 单测与集成测试集中目录：守护关键流程的正确性，重点覆盖 PRD 验收口径中的并发与一致性场景。
 
 ## 当前内容
-- （空，尚未创建任何测试）
+- 本目录为空（规划中）；已实现测试见 [`apps/api/test`](../apps/api/test)（`health.test.ts`、`core-schema.test.ts`），当前验证真实 PostgreSQL 连通与五表最小核心约束。
 
 ## 规划内容
 - 单测：apps/web、apps/api、apps/worker、packages/shared 各自的逻辑测试
@@ -13,7 +13,7 @@
 
 ## 入口文档
 1. 根 [AGENTS.md](../AGENTS.md)
-2. [PRD v2.6 验收标准](../docs/PRD/PRD_视频标注管理系统_核心功能模块方案_v2.6.md)
+2. [PRD v2.7 验收标准](../docs/PRD/PRD_视频标注管理系统_核心功能模块方案_v2.7.md)
 
 ## 必测清单
 - 集群领取原子性：并发领取同一集群只有一人成功

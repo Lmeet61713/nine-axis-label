@@ -1,0 +1,91 @@
+// 模块：Prisma schema（五表最小核心模型）
+// 职责：定义 role / user / data / annotation_result / salary_counter 五张核心表与用户状态枚举。
+// 边界：只覆盖当前最核心的账号、权限、切分数据、单标注人结果与纯计数器；不含登录会话、审计、集群、5 人标注、审核、返工、金额薪资等后续扩展表。
+// 关联：docs/数据模型对齐.md、docs/adr/ADR-0008-首期五表最小核心模型.md；旧 T03b-1 六表方案已作废。
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum UserStatus {
+  active
+  disabled
+
+  @@map("user_status")
+}
+
+model Role {
+  roleId               Int     @id @map("role_id") @db.SmallInt
+  roleCode             String  @unique @map("role_code") @db.VarChar(20)
+  roleName             String  @map("role_name") @db.VarChar(32)
+  canLabel             Boolean @default(false) @map("can_label")
+  canViewProgress      Boolean @default(false) @map("can_view_progress")
+  canViewOthersResults Boolean @default(false) @map("can_view_others_results")
+  canImportSplit       Boolean @default(false) @map("can_import_split")
+
+  users User[]
+
+  @@map("role")
+}
+
+model User {
+  userId       String     @id @default(dbgenerated("gen_random_uuid()")) @map("user_id") @db.Uuid
+  username     String     @unique @map("username") @db.VarChar(64)
+  passwordHash String     @map("password_hash") @db.VarChar(255)
+  displayName  String     @map("display_name") @db.VarChar(100)
+  roleId       Int        @map("role_id") @db.SmallInt
+  status       UserStatus @default(active)
+  createdAt    DateTime   @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt    DateTime   @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  role              Role               @relation(fields: [roleId], references: [roleId], onDelete: Restrict)
+  annotationResults AnnotationResult[]
+  salaryCounter     SalaryCounter?
+
+  @@index([roleId])
+  @@index([status])
+  @@map("user")
+}
+
+model Data {
+  txtId       String   @id @map("txt_id") @db.VarChar(64)
+  sourceTable String   @map("source_table") @db.VarChar(128)
+  startMs     BigInt   @map("start_ms")
+  endMs       BigInt   @map("end_ms")
+  videoUrl    String   @map("video_url") @db.Text
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  annotationResult AnnotationResult?
+
+  @@map("data")
+}
+
+model AnnotationResult {
+  resultId    String   @id @default(dbgenerated("gen_random_uuid()")) @map("result_id") @db.Uuid
+  dataId      String   @unique @map("data_id") @db.VarChar(64)
+  annotatorId String   @map("annotator_id") @db.Uuid
+  label       String   @db.VarChar(100)
+  annotatedAt DateTime @default(now()) @map("annotated_at") @db.Timestamptz(6)
+
+  data      Data @relation(fields: [dataId], references: [txtId], onDelete: Restrict)
+  annotator User @relation(fields: [annotatorId], references: [userId], onDelete: Restrict)
+
+  @@index([annotatorId])
+  @@index([annotatedAt])
+  @@map("annotation_result")
+}
+
+model SalaryCounter {
+  userId         String   @id @map("user_id") @db.Uuid
+  annotatedCount Int      @default(0) @map("annotated_count")
+  updatedAt      DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  user User @relation(fields: [userId], references: [userId], onDelete: Restrict)
+
+  @@map("salary_counter")
+}
