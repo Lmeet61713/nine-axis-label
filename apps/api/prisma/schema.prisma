@@ -1,7 +1,7 @@
-// 模块：Prisma schema（五表最小核心模型）
-// 职责：定义 role / user / data / annotation_result / salary_counter 五张核心表与用户状态枚举。
-// 边界：只覆盖当前最核心的账号、权限、切分数据、单标注人结果与纯计数器；不含登录会话、审计、集群、5 人标注、审核、返工、金额薪资等后续扩展表。
-// 关联：docs/数据模型对齐.md、docs/adr/ADR-0008-首期五表最小核心模型.md；旧 T03b-1 六表方案已作废。
+// 模块：Prisma schema（五表最小核心模型 + 离线切片表）
+// 职责：定义 role / user / data / annotation_result / salary_counter 五张核心表、离线切分结果表 data_video 与用户状态枚举。
+// 边界：data_video 只记录切片元数据（自增主键、raw_video、起止秒数、file_path、url、pet_size、segment_seconds）；不含登录会话、审计、集群、5 人标注、审核、返工、金额薪资等后续扩展表。
+// 关联：docs/数据模型对齐.md、docs/adr/ADR-0008-首期五表最小核心模型.md、docs/adr/ADR-0009-离线视频切分data_video表.md；旧 T03b-1 六表方案已作废。
 
 generator client {
   provider = "prisma-client"
@@ -88,4 +88,18 @@ model SalaryCounter {
   user User @relation(fields: [userId], references: [userId], onDelete: Restrict)
 
   @@map("salary_counter")
+}
+
+model DataVideo {
+  videoId        Int     @id @default(autoincrement()) @map("video_id")
+  rawVideo       String  @map("raw_video") @db.VarChar(255)
+  startSeconds   Float   @map("start_seconds") @db.DoublePrecision
+  endSeconds     Float   @map("end_seconds") @db.DoublePrecision
+  filePath       String  @map("file_path") @db.Text
+  url            String  @db.Text
+  petSize        String  @map("pet_size") @db.VarChar(8)
+  segmentSeconds Int     @map("segment_seconds")
+
+  @@index([rawVideo])
+  @@map("data_video")
 }

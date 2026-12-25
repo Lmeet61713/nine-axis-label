@@ -1,11 +1,11 @@
 # tests
-> 状态：本目录仍为规划空目录；当前实际测试在 `apps/api/test`（health 3 项 + core-schema 9 项 = 12 passed），后续集成/E2E 测试再落本目录
+> 状态：本目录仍为规划空目录；当前实际测试在 `apps/api/test`（health 3 项 + core-schema 9 项 + auth 9 项 = 21 项；真实 PostgreSQL），后续集成/E2E 测试再落本目录
 
 ## 目的
 单测与集成测试集中目录：守护关键流程的正确性，重点覆盖 PRD 验收口径中的并发与一致性场景。
 
 ## 当前内容
-- 本目录为空（规划中）；已实现测试见 [`apps/api/test`](../apps/api/test)（`health.test.ts`、`core-schema.test.ts`），当前验证真实 PostgreSQL 连通与五表最小核心约束。
+- 本目录为空（规划中）；已实现测试见 [`apps/api/test`](../apps/api/test)（`health.test.ts`、`core-schema.test.ts`、`auth.test.ts`），当前验证真实 PostgreSQL 连通、五表最小核心约束与开发登录/超管建号。
 
 ## 规划内容
 - 单测：apps/web、apps/api、apps/worker、packages/shared 各自的逻辑测试

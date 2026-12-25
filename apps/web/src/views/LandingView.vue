@@ -1,16 +1,89 @@
 <!--
   模块：宠派智能科技品牌首屏（`/`，`/landing` 重定向，视觉演示）
-  职责：仿照参考站的宋体大标题、水彩拱门/星点/小狗插画、暂停动效与响应式布局；右下角原创摄影师举相机拍向左边小狗（含轻微闪光与身体摆动）；含鼠标邻近点亮星点与 Canvas 漂浮粒子层。
-  边界：不接后端业务；品牌首页链接指向 `/`，顶部「登录」按钮跳转 `/login`；通知、使用教程与流程说明只在登录后的界面提供；管线组件、hero 按钮与流程弹层已按用户批注删除；全部插画与图标为原创 SVG/CSS，不搬运第三方素材。
-  关联：用户 2026-12-20 视觉需求（宠派智能科技、狗主题、仿 maopian 官网风格）；tasks 未编号。
+  职责：宋体大标题、水彩拱门/星点/小狗插画、暂停动效与响应式布局；右下角原创摄影师举相机拍向左边小狗；鼠标邻近点亮星点与 Canvas 漂浮粒子；2026-12-23 新增开场三幕——小狗偏左走两步（1s）→ 镜头斜向后拉进入重黑边取景框 → 拉远回首页、文字平稳升起。
+  边界：不接后端业务；开场只在桌面且未减少动效时每文档播放一次，可点击/Esc 跳过；≤720px 跳过开场并沿用现有移动端布局；品牌首页链接指向 `/`，顶部「登录」按钮跳转 `/login`；全部插画与图标为原创 SVG/CSS，不搬运第三方素材。
+  关联：用户 2026-12-20 视觉需求、2026-12-23 三幕开场细节；landingIntro.ts、components/LandingIntroOverlay.vue、三幕样图 frontend-opening-storyboard-20261223。
 -->
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from 'vue'
+import LandingIntroOverlay from '../components/LandingIntroOverlay.vue'
+import {
+  clamp,
+  getIntroBezelTargets,
+  getIntroCloseScale,
+  getIntroWalkDistance,
+  hasPlayedLandingIntro,
+  INTRO_TIMING,
+  isLandingIntroViewport,
+  lerp,
+  markLandingIntroPlayed,
+  sampleLandingIntro,
+  type IntroFrame,
+} from '../landingIntro'
 
 const paused = ref(false)
 const toast = ref('')
 const heroRef = ref<HTMLElement | null>(null)
 const particleCanvas = ref<HTMLCanvasElement | null>(null)
+
+const introActive = ref(false)
+const introEligibleAtSetup =
+  typeof window !== 'undefined' &&
+  isLandingIntroViewport(window.innerWidth, window.innerHeight) &&
+  !window.matchMedia('(prefers-reduced-motion: reduce)').matches &&
+  !hasPlayedLandingIntro()
+if (introEligibleAtSetup) introActive.value = true
+
+type IntroMetrics = {
+  width: number
+  height: number
+  restDogCenter: { x: number; y: number }
+  dogPxPerUser: number
+  closeScale: number
+  walkDistance: number
+  bobPx: number
+  bezel: { side: number; top: number; bottom: number; radius: number }
+  heroRise: number
+  headerRise: number
+  exploreRise: number
+  photographerRise: number
+}
+
+type IntroDevApi = {
+  seek: (elapsedMs: number) => boolean
+  resume: () => void
+  finish: () => void
+}
+
+const INTRO_STYLE_VARS = [
+  '--intro-scene-x',
+  '--intro-scene-y',
+  '--intro-scene-scale',
+  '--intro-dog-x',
+  '--intro-dog-y',
+  '--intro-gait-front-near',
+  '--intro-gait-front-far',
+  '--intro-gait-rear-near',
+  '--intro-gait-rear-far',
+  '--intro-vf-top',
+  '--intro-vf-right',
+  '--intro-vf-bottom',
+  '--intro-vf-left',
+  '--intro-vf-radius',
+  '--intro-bezel-progress',
+  '--intro-hud-opacity',
+  '--intro-grain-opacity',
+  '--intro-reticle-scale',
+  '--intro-hero-y',
+  '--intro-hero-opacity',
+  '--intro-header-y',
+  '--intro-header-opacity',
+  '--intro-explore-y',
+  '--intro-explore-opacity',
+  '--intro-photo-y',
+  '--intro-photo-opacity',
+  '--intro-ambient-opacity',
+] as const
 
 type ParticleTone = 'gold' | 'mint' | 'cream'
 
@@ -58,6 +131,12 @@ let motes: Mote[] = []
 let sparks: Spark[] = []
 let particleSprites: Record<ParticleTone, HTMLCanvasElement> | null = null
 let reducedMotion = false
+let introFrame = 0
+let introStartAt = 0
+let introFrozen = false
+let introFrozenAt = 0
+let introMetrics: IntroMetrics | null = null
+let introRegions: HTMLElement[] = []
 
 function notify(message: string) {
   toast.value = message
@@ -68,6 +147,7 @@ function notify(message: string) {
 }
 
 function toggleMotion() {
+  if (introActive.value) return
   paused.value = !paused.value
   notify(paused.value ? '动效已暂停' : '动效已继续')
 }
@@ -200,7 +280,7 @@ function updateParticles(dt: number) {
 
 function animateParticles(now: number) {
   animationFrame = requestAnimationFrame(animateParticles)
-  if (paused.value || reducedMotion) {
+  if (paused.value || reducedMotion || introActive.value) {
     lastParticleFrame = now
     return
   }
@@ -328,6 +408,7 @@ function updateStarHover(clientX: number, clientY: number) {
 }
 
 function onPointerMove(event: PointerEvent) {
+  if (introActive.value) return
   const el = heroRef.value
   if (!el) return
   const rect = el.getBoundingClientRect()
@@ -342,6 +423,7 @@ function onPointerMove(event: PointerEvent) {
 }
 
 function onPointerLeave() {
+  if (introActive.value) return
   const el = heroRef.value
   if (!el) return
   el.style.setProperty('--px', '0')
@@ -349,16 +431,226 @@ function onPointerLeave() {
   clearStarHover()
 }
 
+function measureIntro(): IntroMetrics | null {
+  const root = heroRef.value
+  if (!root) return null
+  const width = window.innerWidth
+  const height = window.innerHeight
+  if (!isLandingIntroViewport(width, height)) return null
+
+  root.style.setProperty('--px', '0')
+  root.style.setProperty('--py', '0')
+  const dog = root.querySelector<SVGGElement>('.dog')
+  const dogFloat = root.querySelector<SVGGElement>('.dog-float')
+  if (!dog || !dogFloat) return null
+
+  // 此时处于 is-intro 的初始回退态（场景 scale=1、狗动画与视差关闭），测得的就是最终几何位置。
+  const rect = dog.getBoundingClientRect()
+  if (rect.width < 80 || rect.height < 30) return null
+  const ctm = dogFloat.getScreenCTM()
+  const dogPxPerUser = ctm?.a || Math.max(width / 1920, height / 1080)
+  if (!Number.isFinite(dogPxPerUser) || dogPxPerUser <= 0) return null
+
+  return {
+    width,
+    height,
+    restDogCenter: {
+      x: rect.left + rect.width / 2,
+      y: rect.top + rect.height / 2,
+    },
+    dogPxPerUser,
+    closeScale: getIntroCloseScale(width, rect.width),
+    walkDistance: getIntroWalkDistance(width),
+    bobPx: clamp(height * 0.008, 5, 9),
+    bezel: getIntroBezelTargets(width, height),
+    heroRise: clamp(height * 0.06, 48, 66),
+    headerRise: clamp(height * 0.02, 12, 22),
+    exploreRise: clamp(height * 0.016, 10, 18),
+    photographerRise: clamp(height * 0.032, 18, 34),
+  }
+}
+
+function applyIntroFrame(frame: IntroFrame): void {
+  const root = heroRef.value
+  const metrics = introMetrics
+  if (!root || !metrics) return
+
+  const { width, height, restDogCenter } = metrics
+  const centerX = width / 2
+  const centerY = height / 2
+  const scale = frame.sceneScale
+  const holdCenterY = centerY + (metrics.bezel.top - metrics.bezel.bottom) / 2
+
+  // 场景目标：狗静止中心最终落在哪；再反解 scene-art 的平移，使同一张场景连续完成 8.2×→4.7×→1×。
+  let targetX = centerX + frame.arcX * width
+  let targetY = centerY + (metrics.bezel.top - metrics.bezel.bottom) * 0.5 * frame.bezel + frame.arcY * height
+  if (frame.phase === 'reveal' || frame.phase === 'done') {
+    targetX = lerp(centerX, restDogCenter.x, frame.revealEase)
+    targetY = lerp(holdCenterY, restDogCenter.y, frame.revealEase)
+  }
+  const sceneX = targetX - centerX - scale * (restDogCenter.x - centerX)
+  const sceneY = targetY - centerY - scale * (restDogCenter.y - centerY)
+
+  root.style.setProperty('--intro-scene-x', `${sceneX.toFixed(2)}px`)
+  root.style.setProperty('--intro-scene-y', `${sceneY.toFixed(2)}px`)
+  root.style.setProperty('--intro-scene-scale', scale.toFixed(5))
+
+  // 狗的本地两步位移/起伏作用在 .dog-float 的 SVG 用户坐标上，按当前场景缩放换算。
+  const userScale = metrics.dogPxPerUser * scale
+  const walkScreenShift = -metrics.walkDistance * (1 - frame.walkProgress)
+  const bobScreenShift = -metrics.bobPx * frame.gaitBob
+  root.style.setProperty('--intro-dog-x', `${(walkScreenShift / userScale).toFixed(3)}px`)
+  root.style.setProperty('--intro-dog-y', `${(bobScreenShift / userScale).toFixed(3)}px`)
+
+  // 第一幕两步：前近腿先迈、后近腿蹬地，远侧腿反相小幅配合；第二步换相。
+  const swing = frame.gaitSwing * 10
+  root.style.setProperty('--intro-gait-front-near', `${(-swing).toFixed(2)}deg`)
+  root.style.setProperty('--intro-gait-front-far', `${(swing * 0.6).toFixed(2)}deg`)
+  root.style.setProperty('--intro-gait-rear-near', `${(swing * 0.8).toFixed(2)}deg`)
+  root.style.setProperty('--intro-gait-rear-far', `${(-swing * 0.6).toFixed(2)}deg`)
+
+  const bezel = frame.bezel
+  root.style.setProperty('--intro-vf-left', `${(metrics.bezel.side * bezel).toFixed(2)}px`)
+  root.style.setProperty('--intro-vf-right', `${(metrics.bezel.side * bezel).toFixed(2)}px`)
+  root.style.setProperty('--intro-vf-top', `${(metrics.bezel.top * bezel).toFixed(2)}px`)
+  root.style.setProperty('--intro-vf-bottom', `${(metrics.bezel.bottom * bezel).toFixed(2)}px`)
+  root.style.setProperty('--intro-vf-radius', `${(metrics.bezel.radius * bezel).toFixed(2)}px`)
+  root.style.setProperty('--intro-bezel-progress', bezel.toFixed(4))
+  root.style.setProperty('--intro-hud-opacity', frame.hud.toFixed(4))
+  root.style.setProperty('--intro-grain-opacity', (frame.hud * 0.75).toFixed(4))
+  root.style.setProperty('--intro-reticle-scale', (1 + (1 - frame.focusLock) * 0.03).toFixed(4))
+
+  root.style.setProperty('--intro-hero-opacity', frame.hero.toFixed(4))
+  root.style.setProperty('--intro-hero-y', `${((1 - frame.hero) * metrics.heroRise).toFixed(2)}px`)
+  root.style.setProperty('--intro-header-opacity', frame.header.toFixed(4))
+  root.style.setProperty('--intro-header-y', `${((1 - frame.header) * metrics.headerRise).toFixed(2)}px`)
+  root.style.setProperty('--intro-explore-opacity', (frame.explore * 0.82).toFixed(4))
+  root.style.setProperty('--intro-explore-y', `${((1 - frame.explore) * metrics.exploreRise).toFixed(2)}px`)
+  root.style.setProperty('--intro-photo-opacity', frame.photographer.toFixed(4))
+  root.style.setProperty('--intro-photo-y', `${((1 - frame.photographer) * metrics.photographerRise).toFixed(2)}px`)
+  root.style.setProperty('--intro-ambient-opacity', frame.ambient.toFixed(4))
+}
+
+function handleIntroKeydown(event: KeyboardEvent): void {
+  if (event.key === 'Escape' && introActive.value) {
+    event.preventDefault()
+    finishIntro()
+  }
+}
+
+function finishIntro(): void {
+  if (introFrame) {
+    cancelAnimationFrame(introFrame)
+    introFrame = 0
+  }
+  window.removeEventListener('keydown', handleIntroKeydown)
+  for (const region of introRegions) region.inert = false
+  introRegions = []
+  const root = heroRef.value
+  const wasActive = introActive.value
+  let scene: HTMLElement | null = null
+  let photographer: HTMLElement | null = null
+  if (root) {
+    if (wasActive) {
+      // 收尾这一帧暂停场景/摄影师的 0.9s 视差过渡，让最后一帧与最终静态布局无缝对接；下一帧恢复。
+      scene = root.querySelector<HTMLElement>('.scene-art')
+      photographer = root.querySelector<HTMLElement>('.photographer')
+      scene?.style.setProperty('transition', 'none')
+      photographer?.style.setProperty('transition', 'none')
+    }
+    for (const name of INTRO_STYLE_VARS) root.style.removeProperty(name)
+  }
+  introMetrics = null
+  introFrozen = false
+  introFrozenAt = 0
+  if (wasActive) {
+    introActive.value = false
+    if (root) {
+      requestAnimationFrame(() => {
+        scene?.style.removeProperty('transition')
+        photographer?.style.removeProperty('transition')
+      })
+    }
+  }
+}
+
+function introTick(now: number): void {
+  if (!introActive.value || introFrozen) return
+  const elapsed = now - introStartAt
+  if (elapsed >= INTRO_TIMING.total) {
+    finishIntro()
+    return
+  }
+  applyIntroFrame(sampleLandingIntro(elapsed, introMetrics?.closeScale))
+  introFrame = requestAnimationFrame(introTick)
+}
+
+function startIntro(): void {
+  const root = heroRef.value
+  if (!root) {
+    introActive.value = false
+    return
+  }
+  const metrics = measureIntro()
+  if (!metrics) {
+    introActive.value = false
+    return
+  }
+  introMetrics = metrics
+  markLandingIntroPlayed()
+  introRegions = Array.from(root.querySelectorAll<HTMLElement>('.site-header, .hero, .explore'))
+  for (const region of introRegions) region.inert = true
+  window.addEventListener('keydown', handleIntroKeydown)
+  introStartAt = performance.now()
+  introFrozen = false
+  introFrozenAt = 0
+  applyIntroFrame(sampleLandingIntro(0, metrics.closeScale))
+
+  // 仅开发构建提供定格/继续/结束句柄，供无头 Edge 在准确时间点抽帧；生产构建由 Vite 常量折叠剔除。
+  if (import.meta.env.DEV) {
+    ;(window as Window & { __landingIntroDev?: IntroDevApi }).__landingIntroDev = {
+      seek(elapsedMs: number) {
+        if (!introActive.value || !introMetrics) return false
+        if (introFrame) cancelAnimationFrame(introFrame)
+        introFrame = 0
+        introFrozen = true
+        introFrozenAt = clamp(elapsedMs, 0, INTRO_TIMING.total)
+        applyIntroFrame(sampleLandingIntro(introFrozenAt, introMetrics.closeScale))
+        return true
+      },
+      resume() {
+        if (!introActive.value || !introFrozen) return
+        introFrozen = false
+        introStartAt = performance.now() - introFrozenAt
+        introFrame = requestAnimationFrame(introTick)
+      },
+      finish() {
+        finishIntro()
+      },
+    }
+  }
+
+  introFrame = requestAnimationFrame(introTick)
+}
+
+function handleWindowResize(): void {
+  resizeParticleField()
+  // 开场靠启动时实测的狗中心反解变换；中途改变尺寸/进入窄屏时直接收尾到最终页，避免错位。
+  if (introActive.value) finishIntro()
+}
+
 onMounted(() => {
   reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
   buildParticleSprites()
   resizeParticleField()
-  window.addEventListener('resize', resizeParticleField)
+  window.addEventListener('resize', handleWindowResize)
+  if (introActive.value) startIntro()
   if (!reducedMotion) animationFrame = requestAnimationFrame(animateParticles)
 })
 
 onBeforeUnmount(() => {
-  window.removeEventListener('resize', resizeParticleField)
+  finishIntro()
+  window.removeEventListener('resize', handleWindowResize)
   if (animationFrame) cancelAnimationFrame(animationFrame)
   if (toastTimer) clearTimeout(toastTimer)
   clearStarHover()
@@ -369,7 +661,7 @@ onBeforeUnmount(() => {
   <div
     ref="heroRef"
     class="landing"
-    :class="{ 'is-paused': paused }"
+    :class="{ 'is-paused': paused, 'is-intro': introActive }"
     @pointermove="onPointerMove"
     @pointerleave="onPointerLeave"
   >
@@ -592,10 +884,10 @@ onBeforeUnmount(() => {
               d="M35 43 C 16 46 4 34 10 19 C 16 6 34 10 31 25 C 29 34 19 35 15 29"
               fill="#eadbc2"
             />
-            <rect x="45" y="54" width="12" height="24" rx="6" fill="#eadbc2" />
-            <rect x="58" y="54" width="12" height="24" rx="6" fill="#eadbc2" />
-            <rect x="100" y="54" width="12" height="24" rx="6" fill="#eadbc2" />
-            <rect x="114" y="52" width="12" height="26" rx="6" fill="#eadbc2" />
+            <rect class="dog-leg dog-leg--rear-far" x="45" y="54" width="12" height="24" rx="6" fill="#eadbc2" />
+            <rect class="dog-leg dog-leg--rear-near" x="58" y="54" width="12" height="24" rx="6" fill="#eadbc2" />
+            <rect class="dog-leg dog-leg--front-far" x="100" y="54" width="12" height="24" rx="6" fill="#eadbc2" />
+            <rect class="dog-leg dog-leg--front-near" x="114" y="52" width="12" height="26" rx="6" fill="#eadbc2" />
             <path
               d="M34 51 C 38 32 82 28 110 38 C 124 43 130 54 122 63 C 105 69 65 69 41 62 C 34 60 32 56 34 51 Z"
               fill="#eadbc2"
@@ -1051,6 +1343,7 @@ onBeforeUnmount(() => {
       <div v-if="toast" class="toast" role="status" aria-live="polite">{{ toast }}</div>
     </Transition>
 
+    <LandingIntroOverlay v-if="introActive" @skip="finishIntro" />
   </div>
 </template>
 
@@ -1146,6 +1439,71 @@ onBeforeUnmount(() => {
 
 .dog-float {
   animation: dog-walk 5.8s ease-in-out infinite alternate;
+  animation-delay: -2.3s;
+}
+
+/* ---------- 开场三幕：同一场景连续 8.2×→4.7×→1×，黑边取景框与首页文字升起 ---------- */
+.landing.is-intro .scene-art {
+  transform: translate3d(var(--intro-scene-x, 0px), var(--intro-scene-y, 0px), 0)
+    scale(var(--intro-scene-scale, 1));
+  transition: none;
+  /* 大倍率缩放后若保留常驻合成层，滤波 SVG（水彩拱门/拱廊）回落后会残留不完整栅格；开场期交给浏览器按帧重绘。 */
+  will-change: auto;
+}
+
+.landing.is-intro .dog-float {
+  animation: none;
+  transform: translate3d(var(--intro-dog-x, 0px), var(--intro-dog-y, 0px), 0);
+}
+
+.landing.is-intro .dog-leg {
+  transform-box: fill-box;
+  transform-origin: 50% 8%;
+}
+
+.landing.is-intro .dog-leg--front-near {
+  transform: rotate(var(--intro-gait-front-near, 0deg));
+}
+
+.landing.is-intro .dog-leg--front-far {
+  transform: rotate(var(--intro-gait-front-far, 0deg));
+}
+
+.landing.is-intro .dog-leg--rear-near {
+  transform: rotate(var(--intro-gait-rear-near, 0deg));
+}
+
+.landing.is-intro .dog-leg--rear-far {
+  transform: rotate(var(--intro-gait-rear-far, 0deg));
+}
+
+.landing.is-intro .site-header {
+  opacity: var(--intro-header-opacity, 0);
+  transform: translate3d(0, var(--intro-header-y, 18px), 0);
+  pointer-events: none;
+}
+
+.landing.is-intro .hero-copy {
+  opacity: var(--intro-hero-opacity, 0);
+  transform: translate3d(0, var(--intro-hero-y, 60px), 0);
+}
+
+.landing.is-intro .explore {
+  opacity: var(--intro-explore-opacity, 0);
+  transform: translate3d(0, var(--intro-explore-y, 14px), 0);
+  pointer-events: none;
+}
+
+.landing.is-intro .photographer {
+  opacity: var(--intro-photo-opacity, 0);
+  transform: translate3d(0, var(--intro-photo-y, 24px), 0);
+  transition: none;
+}
+
+.landing.is-intro .particle-field,
+.landing.is-intro .pointer-glow,
+.landing.is-intro .sparkles {
+  opacity: var(--intro-ambient-opacity, 0);
 }
 
 .photographer {
@@ -1580,7 +1938,6 @@ onBeforeUnmount(() => {
   letter-spacing: 0.025em;
   box-shadow: 0 6px 18px rgba(88, 129, 107, 0.06);
   backdrop-filter: blur(8px);
-  animation: rise-in 0.8s 0.08s both cubic-bezier(0.2, 0.7, 0.2, 1);
 }
 
 .eyebrow-mark {
@@ -1608,7 +1965,6 @@ onBeforeUnmount(() => {
   line-height: 1.22;
   letter-spacing: 0.04em;
   text-shadow: 0 2px 0 rgba(255, 255, 255, 0.38);
-  animation: rise-in 0.9s 0.16s both cubic-bezier(0.2, 0.7, 0.2, 1);
 }
 
 .hero-title span {
@@ -1623,7 +1979,6 @@ onBeforeUnmount(() => {
   font-size: clamp(14px, 1.05vw, 17px);
   line-height: 1.85;
   letter-spacing: 0.035em;
-  animation: rise-in 0.9s 0.24s both cubic-bezier(0.2, 0.7, 0.2, 1);
 }
 
 .sub-brand {
@@ -1711,17 +2066,6 @@ onBeforeUnmount(() => {
 .toast-leave-to {
   opacity: 0;
   transform: translate(-50%, 8px);
-}
-
-@keyframes rise-in {
-  from {
-    opacity: 0;
-    transform: translateY(14px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
 }
 
 /* ---------- 响应式 ---------- */

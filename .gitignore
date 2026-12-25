@@ -23,6 +23,9 @@ __pycache__/
 # runtime data, media, exports, models, logs (never commit real data)
 data/
 media/
+# API source folder is code, not runtime media (media/ is ignored above to keep videos out of Git)
+!apps/api/src/media/
+!apps/api/src/media/**
 exports/
 models/
 logs/

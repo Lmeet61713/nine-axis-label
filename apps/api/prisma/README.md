@@ -1,33 +1,35 @@
 # prisma
-> 状态：**五表最小核心模型已落地（2026-12-22）**；1 个干净 baseline migration + 3 个角色种子 + 9 项约束测试；旧 6 表方案已作废
+> 状态：**五表最小核心模型（2026-12-22）+ `data_video` 离线切片表（2026-12-23）已落地**；2 个 migration；旧 6 表方案已作废
 
 ## 目的
 存放 Prisma schema、迁移与（后续）seed 脚本，管理 `nine_axis_label` PostgreSQL 库的结构与版本。
 
 ## 当前内容
 
-### schema.prisma（5 个 model + 1 个 enum）
+### schema.prisma（6 个 model + 1 个 enum）
 - `role`（`role`）：`role_id` SMALLINT PK、`role_code` UNIQUE、`role_name`、`can_label`、`can_view_progress`、`can_view_others_results`、`can_import_split`。角色与权限合并，种子 3 行：`annotator` / `admin` / `super_admin`。
 - `user`（`user`）：`user_id` UUID PK、`username`（大小写不敏感唯一）、`password_hash`、`display_name`、`role_id` FK → `role`、`status`（`user_status`：`active` / `disabled`）、`created_at` / `updated_at`。
 - `data`（`data`）：`txt_id` VARCHAR PK（切分后的 txt 标识）、`source_table`、`start_ms`、`end_ms`（CHECK `end_ms > start_ms`）、`video_url`、`created_at`；不存 `label` 与标注人。
 - `annotation_result`（`annotation_result`）：`result_id` UUID PK、`data_id` UNIQUE FK → `data.txt_id`、`annotator_id` FK → `user.user_id`、`label`、`annotated_at`；当前一人模式：一个 data 最多一条结果。
 - `salary_counter`（`salary_counter`）：`user_id` PK/FK → `user.user_id`、`annotated_count`（CHECK ≥ 0）、`updated_at`；纯计数器，无金额/质量/周期。
+- `data_video`（`data_video`，2026-12-23 新增）：`video_id` SERIAL 自增 PK、`raw_video`、`start_seconds`、`end_seconds`、`file_path`、`url`、`pet_size`、`segment_seconds`；只保存离线切片的最小元数据，无任务状态/操作者/时间等额外字段。
 - **旧 6 表方案已作废**：`auth_session` / `admin_permission` / `offboard_record` / `draft_archive` / `audit_log` 不在当前 schema；旧 schema 与 migration 已备份到仓库外 `D:\nine-axis-label-data\backup-t03b1-20261222\`。
 
 ### 迁移与回滚
 - `migrations/20261222051833_core_minimal_5_tables/migration.sql`：新基线迁移。创建 `user_status` 枚举、5 张表、索引、外键（`ON DELETE RESTRICT`）、自定义 CHECK（非空白、时间段、计数非负、角色码白名单、`lower(username)` 唯一）并插入 3 行角色种子。
 - 同目录 `down.sql`：人工回滚脚本，按依赖逆序删除 5 表与 `user_status` 枚举；不恢复旧 6 表。已实测：执行后仅剩 `_prisma_migrations`，再经 `prisma migrate reset --force` 恢复五表与 3 行角色种子。
+- `migrations/20261223082000_add_data_video/migration.sql`：新增 `data_video` 表与 `raw_video` 索引；自定义 CHECK（`pet_size` small/large、`segment_seconds` 1–10、起止时间合法、非空白）。同目录 `down.sql` 只删除该表。
 - 旧 `migrations/20261220080344_t03b_1_accounts_permissions/` 已从迁移目录移除；`_prisma_migrations` 当前只记录新 baseline。
-- 当前数据库 5 张表：`role` 3 行；`user` / `data` / `annotation_result` / `salary_counter` 均 0 行（测试回滚/清理后无残留）。
+- 当前数据库 6 张表：`role`、`user`（3 个开发过渡账号）、`data`、`annotation_result`、`salary_counter`、`data_video`；切片测试数据已清理。
 
 ### 测试
-- `../test/core-schema.test.ts`：9 项——当前仅 5 张业务表、角色种子与权限矩阵、用户名大小写不敏感唯一、角色外键与非空白 CHECK、data 时间段 CHECK、annotation_result 同一 data 唯一与 label 非空、salary_counter 非负、结果+计数器事务与重复结果不重复计数、更新 label 不重复计数。
-- `../test/health.test.ts`：3 项（`/api/health` 含真实 DB `SELECT 1`、`/api/meta` 旧三角色、404）。合计 12 passed。
+- `../test/core-schema.test.ts`：9 项——当前 5 张核心表 + `data_video`、角色种子与权限矩阵、用户名大小写不敏感唯一、角色外键与非空白 CHECK、data 时间段 CHECK、annotation_result 同一 data 唯一与 label 非空、salary_counter 非负、结果+计数器事务与重复结果不重复计数、更新 label 不重复计数。
+- `../test/data-video.test.ts`：2 项——`data_video` 恰好八列 + `video_id` 自增、非法体型/窗口秒数/起止时间 CHECK 拒绝。
+- 其余 API 测试见 `../README.md`；当前 API 全量 33 passed。
 
 ### 当前数据
 - `role`：3 行系统种子（脚本内写入迁移，不是演示账号）。
-- `user`：0 行；尚无管理员/标注员账号。`data` / `annotation_result` / `salary_counter`：0 行。
-- 未写 seed 脚本；演示账号待登录/鉴权方案确定后再做。
+- `user`：3 个开发过渡账号（`superadmin` / `admin` / `annotator`）；`data` / `annotation_result` / `salary_counter` / `data_video` 当前无业务数据。
 
 ## 相关文件（在 apps/api 根目录）
 - `../prisma7.config.ts`：Prisma CLI 配置（schema 路径、读取 `.env` 的 `DATABASE_URL`）
@@ -41,13 +43,13 @@ pnpm --filter @nine-axis-label/api run prisma:validate
 pnpm --filter @nine-axis-label/api run prisma:generate
 pnpm --filter @nine-axis-label/api exec prisma migrate status
 pnpm --filter @nine-axis-label/api exec prisma migrate deploy    # 应用当前迁移
-pnpm --filter @nine-axis-label/api test                          # 12 passed
+pnpm --filter @nine-axis-label/api test                          # 当前 33 passed
 ```
 如需从头重建本地空库：先确认无业务数据，再在 `apps/api` 下执行 `prisma migrate reset --force`（清空本地库并重放当前迁移；旧 6 表不会回来）。
 
 ## 入口文档
-1. [数据模型对齐.md](../../../docs/数据模型对齐.md)（当前五表定稿字段字典）
-2. [ADR-0008 首期五表最小核心模型](../../../docs/adr/ADR-0008-首期五表最小核心模型.md)、[ADR-0002 PostgreSQL 主库](../../../docs/adr/ADR-0002-postgresql-主库.md)
+1. [数据模型对齐.md](../../../docs/数据模型对齐.md)（当前五表 + data_video 字段字典）
+2. [ADR-0008 首期五表最小核心模型](../../../docs/adr/ADR-0008-首期五表最小核心模型.md)、[ADR-0009 离线视频切分 data_video 表](../../../docs/adr/ADR-0009-离线视频切分data_video表.md)、[ADR-0002 PostgreSQL 主库](../../../docs/adr/ADR-0002-postgresql-主库.md)
 3. [交接文档.md](../../../docs/交接文档.md)、[AGENTS.md](../../../AGENTS.md)
 4. 模块注释规范：[docs/guides/模块注释规范.md](../../../docs/guides/模块注释规范.md)（SQL 迁移用 `--` 头注释）
 

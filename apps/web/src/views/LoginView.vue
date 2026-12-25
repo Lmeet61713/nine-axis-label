@@ -1,20 +1,18 @@
 <!--
   模块：登录界面（/login，开发登录）
-  职责：宠派智能科技品牌登录页——品牌欢迎区、账号/密码表单、前端校验、密码显示切换、记住账号；调用后端真实登录，并在已登录时显示当前身份与退出按钮。
-  边界：不保存密码、不做自助注册/短信/路由守卫；已登录后暂留在本页显示身份，标注员/管理员/超管工作台与超管建号界面后续接入；「返回首页」回品牌首屏 `/`。
-  关联：用户 2026-12-22「宠派品牌首屏→按钮进登录页」需求与开发登录方案；apps/web/src/stores/auth.ts；apps/api/src/routes/auth.ts。
+  职责：宠派智能科技品牌登录页——品牌欢迎区、账号/密码表单、前端校验、密码显示切换、记住账号；调用真实登录，成功后跳转内部首页（或安全的 /app 子路径）；接收改密/注销后的一次性提示。
+  边界：不保存密码、不做自助注册/短信/超管建号界面；不实现内部页鉴权（由 router/index.ts 守卫负责，已登录访问 /login 会被转到 /app）；「返回首页」回品牌首屏 `/`。
+  关联：用户 2026-12-22 品牌登录与登录后内部首页需求；stores/auth.ts；authRedirect.ts；router/index.ts；apps/api/src/routes/auth.ts；个人主页第一版（2026-12-23）。
 -->
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { onMounted, reactive, ref } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { resolveAuthRedirect } from '../authRedirect'
 import { useAuthStore } from '../stores/auth'
 
 const LAST_ACCOUNT_KEY = 'nine-axis-label:last-account'
-const roleLabels: Record<string, string> = {
-  annotator: '标注员',
-  admin: '管理员',
-  super_admin: '超级管理员',
-}
-
+const route = useRoute()
+const router = useRouter()
 const auth = useAuthStore()
 const account = ref('')
 const password = ref('')
@@ -23,10 +21,6 @@ const remember = ref(true)
 const notice = ref('')
 const noticeKind = ref<'info' | 'error'>('info')
 const errors = reactive({ account: '', password: '' })
-const roleLabel = computed(() => {
-  if (!auth.user) return ''
-  return roleLabels[auth.user.roleCode] ?? auth.user.roleName
-})
 
 function clearError(field: 'account' | 'password') {
   errors[field] = ''
@@ -58,7 +52,7 @@ async function submit() {
   }
   password.value = ''
   rememberAccount()
-  noticeKind.value = 'info'
+  await router.replace(resolveAuthRedirect(route.query.redirect))
 }
 
 function forgotPassword() {
@@ -66,14 +60,7 @@ function forgotPassword() {
   notice.value = '请联系系统管理员重置密码。'
 }
 
-async function signOut() {
-  await auth.logout()
-  password.value = ''
-  notice.value = ''
-  noticeKind.value = 'info'
-}
-
-onMounted(async () => {
+onMounted(() => {
   try {
     const saved = localStorage.getItem(LAST_ACCOUNT_KEY)
     if (saved) {
@@ -81,7 +68,13 @@ onMounted(async () => {
       remember.value = true
     }
   } catch {}
-  if (!auth.initialized) await auth.loadSession()
+  if (route.query.reason === 'password-changed') {
+    noticeKind.value = 'info'
+    notice.value = '密码已修改，请使用新密码重新登录。'
+  } else if (route.query.reason === 'account-deleted') {
+    noticeKind.value = 'info'
+    notice.value = '账号已注销，感谢你的参与。'
+  }
 })
 </script>
 
@@ -183,7 +176,6 @@ onMounted(async () => {
       </section>
 
       <section class="form-panel" aria-labelledby="login-title">
-        <template v-if="!auth.user">
         <p class="form-kicker">WELCOME BACK</p>
         <h2 id="login-title">欢迎回来</h2>
         <p class="form-sub">请使用工作账号登录 <strong>Nine Axis Label</strong> 标注系统。</p>
@@ -281,27 +273,7 @@ onMounted(async () => {
           </div>
         </form>
 
-        <p class="form-foot">登录后按账号角色进入对应界面 <span>·</span> 开发阶段</p>
-        </template>
-
-        <template v-else>
-          <p class="form-kicker">SIGNED IN</p>
-          <h2 id="login-title">登录成功</h2>
-          <p class="form-sub">欢迎回来，<strong>{{ auth.user.displayName }}</strong>。</p>
-
-          <div class="signed-card" role="status">
-            <span class="signed-avatar" aria-hidden="true">{{ auth.user.displayName.slice(0, 1) }}</span>
-            <div>
-              <div class="signed-name">{{ auth.user.displayName }}</div>
-              <div class="signed-meta">{{ auth.user.username }} <span>·</span> {{ roleLabel }}</div>
-            </div>
-          </div>
-
-          <p class="signed-note">当前为开发阶段登录验证；{{ roleLabel }}对应的页面与超管建号界面将在后续接入。</p>
-
-          <button class="submit-button signed-out" type="button" @click="signOut">退出登录</button>
-          <p class="form-foot">登录状态由 HttpOnly Cookie 保持 <span>·</span> 7 天内有效</p>
-        </template>
+        <p class="form-foot">登录成功后进入内部首页 <span>·</span> 开发阶段</p>
       </section>
     </main>
 
@@ -986,69 +958,6 @@ onMounted(async () => {
   filter: saturate(0.75);
   opacity: 0.72;
   transform: none;
-}
-
-.signed-card {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  margin: 4px 0 16px;
-  padding: 16px;
-  border: 1px solid #c9dece;
-  border-radius: 16px;
-  background: linear-gradient(135deg, #f2faf5, #fbf8ef);
-}
-
-.signed-avatar {
-  display: grid;
-  flex: none;
-  place-items: center;
-  width: 48px;
-  height: 48px;
-  border-radius: 50%;
-  background: linear-gradient(140deg, #1f4739, #3b6b57);
-  color: #f6e7c4;
-  font-family: var(--serif);
-  font-size: 21px;
-  font-weight: 700;
-  box-shadow: 0 6px 14px rgba(37, 76, 60, 0.18);
-}
-
-.signed-name {
-  color: #233c31;
-  font-family: var(--serif);
-  font-size: 1.3rem;
-  font-weight: 600;
-  line-height: 1.3;
-}
-
-.signed-meta {
-  margin-top: 4px;
-  color: #6c8276;
-  font-family: var(--mono);
-  font-size: 11.5px;
-  font-weight: 500;
-  line-height: 1.5;
-}
-
-.signed-meta span {
-  margin: 0 3px;
-  color: #a8bba9;
-}
-
-.signed-note {
-  margin: 0 0 18px;
-  padding: 10px 12px;
-  border: 1px solid #d8e5dc;
-  border-radius: 11px;
-  background: #f7fbf8;
-  color: #5a7366;
-  font-size: 12px;
-  line-height: 1.7;
-}
-
-.signed-out {
-  margin-top: 0;
 }
 
 .notice {

@@ -1,10 +1,19 @@
 /**
- * 模块：前端路由（T02 + 品牌首屏/登录界面）
- * 职责：定义 history 路由与页面映射：`/` → LandingView（宠派智能科技品牌首屏）、`/login` → LoginView（登录界面预览）、`/scaffold` → HomeView（原脚手架首页）；`/landing` 重定向到 `/`。
- * 边界：不做真实鉴权守卫/角色权限（真实登录接口未接入，T04+ 接入）；登录页只做前端界面与校验。
- * 关联：tasks T02；用户 2026-12-20 视觉需求、2026-12-22 首屏→按钮进登录页需求。
+ * 模块：前端路由与登录态守卫（T02 + T04 + T05 内部首页 + 个人主页第一版）
+ * 职责：定义公开 `/`、`/login`、`/scaffold` 与登录后 `/app` 内部壳、三栏目、个人主页、权限总览与离线导入页子路由；首次需要时恢复会话、拦截未登录内部访问、已登录访问登录页时按安全 redirect 跳转。
+ * 边界：守卫只做前端页面访问控制和站内 redirect 过滤；不替代后端鉴权，不按角色拆分页面，也不包含超管建号页；业务数据仍由 API 校验。
+ * 关联：stores/auth.ts、authRedirect.ts、appSections.ts、components/AppShell.vue；开发登录（2026-12-22）、个人主页第一版（2026-12-23）。
  */
 import { createRouter, createWebHistory } from 'vue-router'
+import { resolveAuthRedirect } from '../authRedirect'
+import AppShell from '../components/AppShell.vue'
+import { useAuthStore } from '../stores/auth'
+import AppAboutView from '../views/AppAboutView.vue'
+import AppAnnotationView from '../views/AppAnnotationView.vue'
+import AppDataImportView from '../views/AppDataImportView.vue'
+import AppHomeView from '../views/AppHomeView.vue'
+import AppPermissionsView from '../views/AppPermissionsView.vue'
+import AppProfileView from '../views/AppProfileView.vue'
 import HomeView from '../views/HomeView.vue'
 import LandingView from '../views/LandingView.vue'
 import LoginView from '../views/LoginView.vue'
@@ -34,7 +43,78 @@ const router = createRouter({
       component: HomeView,
       meta: { title: 'Nine Axis Label · 视频标注管理系统' },
     },
+    {
+      path: '/app',
+      component: AppShell,
+      meta: { requiresAuth: true },
+      children: [
+        {
+          path: '',
+          name: 'app-home',
+          component: AppHomeView,
+          meta: { title: '内部首页 · 宠派智能科技' },
+        },
+        {
+          path: 'about',
+          name: 'app-about',
+          component: AppAboutView,
+          meta: { title: '了解项目 · 宠派智能科技' },
+        },
+        {
+          path: 'pose',
+          name: 'app-pose',
+          component: AppAnnotationView,
+          props: { kind: 'pose' },
+          meta: { title: '姿态标注 · 宠派智能科技' },
+        },
+        {
+          path: 'audio',
+          name: 'app-audio',
+          component: AppAnnotationView,
+          props: { kind: 'audio' },
+          meta: { title: '音频标注 · 宠派智能科技' },
+        },
+        {
+          path: 'profile',
+          name: 'app-profile',
+          component: AppProfileView,
+          meta: { title: '个人主页 · 宠派智能科技' },
+        },
+        {
+          path: 'profile/permissions',
+          name: 'app-profile-permissions',
+          component: AppPermissionsView,
+          meta: { title: '权限总览 · 宠派智能科技' },
+        },
+        {
+          path: 'data/import',
+          name: 'app-data-import',
+          component: AppDataImportView,
+          meta: { title: '导入视频与切分 · 宠派智能科技' },
+        },
+      ],
+    },
   ],
+})
+
+router.beforeEach(async (to) => {
+  const auth = useAuthStore()
+  const requiresAuth = to.matched.some((record) => record.meta.requiresAuth === true)
+
+  // 只有需要登录态判断的页面才首次请求 /auth/me；公开品牌首屏不因守卫产生额外鉴权请求。
+  if ((requiresAuth || to.name === 'login') && !auth.initialized) {
+    await auth.loadSession()
+  }
+
+  if (requiresAuth && !auth.user) {
+    return { name: 'login', query: { redirect: to.fullPath } }
+  }
+
+  if (to.name === 'login' && auth.user) {
+    return resolveAuthRedirect(to.query.redirect)
+  }
+
+  return true
 })
 
 router.afterEach((to) => {

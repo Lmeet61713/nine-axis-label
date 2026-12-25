@@ -8,7 +8,9 @@
     "node": ">=24"
   },
   "scripts": {
-    "dev": "pnpm --filter @nine-axis-label/shared build && concurrently -k -n api,web -c blue,green \"pnpm --filter @nine-axis-label/api dev\" \"pnpm --filter @nine-axis-label/web dev\"",
+    "dev": "pnpm --filter @nine-axis-label/shared build && concurrently -k -n api,web,inference -c blue,green,magenta \"pnpm --filter @nine-axis-label/api dev\" \"pnpm --filter @nine-axis-label/web dev\" \"pnpm dev:inference\"",
+    "dev:inference": "python -m uvicorn main:app --app-dir services/inference --host 127.0.0.1 --port 8001",
+    "dev:gpu-split": "pnpm dev:inference",
     "build": "pnpm --filter @nine-axis-label/shared build && pnpm --filter @nine-axis-label/api build && pnpm --filter @nine-axis-label/web build && pnpm --filter @nine-axis-label/worker build",
     "test": "pnpm --filter @nine-axis-label/shared build && pnpm --filter @nine-axis-label/api test",
     "typecheck": "pnpm --filter @nine-axis-label/shared build && pnpm --filter @nine-axis-label/shared typecheck && pnpm --filter @nine-axis-label/api typecheck && pnpm --filter @nine-axis-label/web typecheck && pnpm --filter @nine-axis-label/worker typecheck"

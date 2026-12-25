@@ -1,6 +1,6 @@
 /**
- * 模块：五表最小核心模型约束测试
- * 职责：验证 role / user / data / annotation_result / salary_counter 五表存在、角色权限种子、关键 CHECK/唯一/FK 约束与结果+计数器事务行为。
+ * 模块：五表最小核心模型 + data_video 约束测试
+ * 职责：验证 role / user / data / annotation_result / salary_counter 五表与 data_video 切片表存在、角色权限种子、关键 CHECK/唯一/FK 约束与结果+计数器事务行为。
  * 边界：不测登录/鉴权 API（尚未实现）；测试写入均显式回滚或清理，不在业务库残留数据。
  * 关联：docs/数据模型对齐.md；ADR-0008；迁移 20261222051833_core_minimal_5_tables。
  */
@@ -36,7 +36,7 @@ afterAll(async () => {
 })
 
 describe('五表最小核心模型', () => {
-  it('当前只有 role / user / data / annotation_result / salary_counter 五张业务表，旧六表不存在', async () => {
+  it('当前为 role / user / data / annotation_result / salary_counter 五表 + data_video 切片表，旧六表不存在', async () => {
     const rows = await prisma.$queryRaw<Array<{ tablename: string }>>`
       SELECT tablename FROM pg_tables
       WHERE schemaname = 'public' AND tablename <> '_prisma_migrations'
@@ -45,6 +45,7 @@ describe('五表最小核心模型', () => {
     expect(rows.map((row) => row.tablename)).toEqual([
       'annotation_result',
       'data',
+      'data_video',
       'role',
       'salary_counter',
       'user',

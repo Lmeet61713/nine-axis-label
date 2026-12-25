@@ -10,13 +10,15 @@
     "build": "prisma generate && tsc -p tsconfig.json",
     "start": "node dist/server.js",
     "seed:dev": "tsx src/scripts/seed-dev-accounts.ts",
+    "video:split": "tsx src/scripts/import-video.ts",
     "typecheck": "prisma generate && tsc -p tsconfig.json --noEmit",
     "test": "prisma generate && vitest run"
   },
   "dependencies": {
+    "@fastify/multipart": "10.1.10",
+    "@nine-axis-label/shared": "workspace:*",
     "@prisma/adapter-pg": "^7.10.1",
     "@prisma/client": "^7.10.1",
-    "@nine-axis-label/shared": "workspace:*",
     "dotenv": "^18.0.10",
     "fastify": "^5.12.10",
     "pg": "^8.23.1",

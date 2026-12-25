@@ -1,7 +1,7 @@
 # AGENTS.md — 项目规则与项目地图
 
 > 本文件是 AI 会话唯一入口。会话开始必读；修改本项目任何内容前先读完本文。
-> 最后更新：2026-12-22 · 阶段：T01/T02 脚手架 + T03a 数据库连接 + **五表最小核心 schema 已按用户审阅重置落地**（旧 6 表/旧 T03b 计划已作废）+ **开发登录/三个过渡账号已完成**；下一步按五表核心推进角色工作台/超管建号界面、数据导入与切分、标注流程（每步先预告并等用户确认）
+> 最后更新：2026-12-25 · 阶段：T01/T02 脚手架 + T03a 数据库连接 + **五表最小核心 schema 已按用户审阅重置落地**（旧 6 表/旧 T03b 计划已作废）+ **开发登录/三个过渡账号已完成** + **登录后内部首页三栏目骨架已完成** + **个人主页第一版已完成**（顶栏头像入口、修改密码、只读权限总览、退出登录与开发期注销）+ **超管网页离线视频导入/切分已完成**（权限总览入口 → `/app/data/import`、上传 MP4、1–10 秒、small/large、自选输出文件夹、进度、`data_video` 写入；任务状态仅内存）+ **离线切片去重已完成**（源哈希12位+`pet_size`+`segment_seconds` 同参重复 409+前端弹窗，不加字段）+ **GPU 切片 FastAPI 已完成（回退到 `services/inference` 独立服务，与 TS 主链路解耦）**（NVDEC+NVENC，`GPU_ID` env，`GPU_SPLIT_URL` 默认 8001；Fastify 保持权限/去重/data_video）+ **外部首屏 `/` 开场三幕首版**（第三幕逻辑待按用户 12-23 意见重做）；下一步做切片播放/渲染（Range 流 vs 整段预取基准已测，待用户拍板）与标注实际流程（每步先预告并等用户确认）
 
 ## 1. 项目一句话
 
@@ -9,7 +9,7 @@
 
 关键口径速记：2 秒分段为标注单元 / 多人标注计数器满即离池（5（冻结））/ 审核抽检（10%（冻结））/ 聚合策略（max_confidence（冻结））/ ≤10 人在线 / PostgreSQL 唯一真值库 + Redis 辅助 / 单机 Docker 部署 + nginx/Caddy 媒体直出。
 
-> **2026-12-22 阶段性重置**：用户审阅后决定先做核心最小 schema，后续再拓展兼容。旧 6 张账号表与旧 T03b-2/T03b-3 表清单全部作废；当前数据库只有五张核心业务表：`role`（角色+权限合并）、`user`、`data`、`annotation_result`、`salary_counter`。当前口径为“一人标注即完成、普通管理员仅可看标注员进度、超管全权限、薪资仅纯计数器”。与旧 PRD v2.7 多标注/审核/计件/集群/离职/审计等条款的冲突部分，当前阶段以 [ADR-0008](docs/adr/ADR-0008-首期五表最小核心模型.md) 与 [docs/数据模型对齐.md](docs/数据模型对齐.md) 为准；PRD 全文待后续业务恢复时统一升版。
+> **2026-12-22 阶段性重置**：用户审阅后决定先做核心最小 schema，后续再拓展兼容。旧 6 张账号表与旧 T03b-2/T03b-3 表清单全部作废；当前数据库为五张核心业务表 `role`（角色+权限合并）、`user`、`data`、`annotation_result`、`salary_counter`，并在 2026-12-23 按 ADR-0009 新增离线切片表 `data_video`。当前口径为“一人标注即完成、普通管理员仅可看标注员进度、超管全权限、薪资仅纯计数器”。与旧 PRD v2.7 多标注/审核/计件/集群/离职/审计等条款的冲突部分，当前阶段以 ADR-0008、ADR-0009 与 [docs/数据模型对齐.md](docs/数据模型对齐.md) 为准；PRD 全文待后续业务恢复时统一升版。
 
 ## 2. 当前阶段与下一步
 
@@ -28,14 +28,27 @@
 - [x] 2026-12-22 数据模型重置：**五表最小核心 schema 落地**——`role`（角色+权限合并，3 行种子）、`user`、`data`、`annotation_result`、`salary_counter` + 新 baseline migration + `down.sql` + `core-schema.test.ts`（9 项）；`user` 4 表空；old 6 表已不在库中；详见 [ADR-0008](docs/adr/ADR-0008-首期五表最小核心模型.md)、[数据模型对齐.md](docs/数据模型对齐.md)
 - [x] 2026-12-22 前端首屏/登录界面预览：`/` 为宠派智能科技品牌首屏（原 `/landing` 重定向到 `/`），新增 `/login` 登录界面预览（仅前端校验与提示，未接真实鉴权），原脚手架首页移至 `/scaffold`；品牌首屏按用户批注删除管线、通知入口/弹层、使用教程、任务广场、hero 两个按钮与流程弹层，顶部右侧保留桌面/手机可见的「登录」小按钮（通知、教程留到登录后界面）；右下角新增原创摄影师举相机拍向左边小狗（轻微闪光与摆动、暂停同步停、≤720px 隐藏）
 - [x] 2026-12-22 开发登录与三个过渡账号：`user` 表写入 `superadmin` / `admin` / `annotator`（开发初始密码按用户指定，`DEV_INITIAL_PASSWORD`）；Node `scrypt` 哈希、HMAC 签名 7 天 HttpOnly Cookie（不新增会话表）；`POST /api/auth/login|logout`、`GET /api/auth/me`、`GET/POST /api/auth/users`（仅 super_admin 建号）；登录页接入真实接口并支持已登录身份展示/退出；暂不做短信、自助注册、限流、改密、会话吊销与角色工作台
-- [ ] 下一步（按五表核心逐项预告并确认）：角色工作台/超管建号界面 → 数据导入与切分 → 标注 API/UI → 管理员按人权限/多人标注/审核/计件/离职/审计等按需扩展
+- [x] 2026-12-22 登录成功跳转内部首页与三栏目骨架：真实登录成功后 `router.replace` 到 `/app`（支持安全 `/app/*` redirect；已登录访问 `/login` 自动进 `/app`；退出回 `/login`）；新增 `/app` 统一内部壳（顶栏“了解项目 / 姿态标注 / 音频标注”、当前账号与退出登录）、`/app/about` 简介页、`/app/pose` 与 `/app/audio` “即将开放”占位页（admin 无标注权限提示）；首页提供欢迎语、三个选择卡片与本地原创宠物 SVG；未新增后端接口/表/统计，不做超管建号界面
+- [x] 2026-12-23 外部首屏开场三幕动效：`/` 横向桌面首次打开/刷新播放约 5.1s——0–1s 小狗在中心稍偏左走两步到中心 → 1.0–2.6s 同一场景斜向后拉 8.2×→4.7×、近黑重边取景框与 HUD 渐入 → 2.6–3.1s 停顿 → 3.1–5.1s 继续拉远回首页，hero/顶栏/底部提示平稳升起、摄影师淡入；点击/Esc 跳过；`prefers-reduced-motion`、≤720px 或竖屏平板跳过；同文档 SPA 返回不重播，硬刷新重播；未改后端/DB/shared
+- [x] 2026-12-23 个人主页第一版：顶栏头像/姓名链接 `/app/profile`，顶栏退出登录按钮移除；个人主页展示大号首字头像、`displayName`、`username`、`userId`（账号信息不显示密码行/哈希）；下方左侧账号设置侧栏（账号概览、修改密码、我的权限、隐私政策、退出登录、注销账号），右侧默认用通用折线图 `ProfileActivityChart` 展示本月每日标注数（接口 `GET /api/auth/me/activity`，只读、按上海时区、当前用户本人；无数据 0 基线）；修改密码/隐私/注销确认等点击后按需渲染；退出登录二级确认弹窗、注销账号二级确认面板（超管审核注销后续做）；开发期硬删除注销同一事务删本人 `annotation_result`、`salary_counter`、`user`，保留 `data`，清 Cookie，不设最后超管保护；`profile-auth.test.ts` + `profile-activity.test.ts` 后 API 26 项全过，无头 Edge 29 项检查通过（含权限卡片 hover 动效）+ 临时真实标注夹具折线图截图；未改 schema/DB
+- [x] 2026-12-23 离线视频切分 CLI（本期只切分+本地存储+入库，不做前端/任务表）：`apps/api/src/media/videoSplit.ts` + `src/scripts/import-video.ts` + `test/video-split.test.ts`；1–10 秒逐段 ffmpeg H.264/AAC 转码，`{small|large}_{hash12}_{源文件名14位时间戳}_{0001递增}.mp4`，用户 `--out` 选输出文件夹；先临时目录，成功后移动并事务写 `data`（`txt_id`/源偏移/`video_url` 默认 file URL 可用 `--url-prefix`/`source_table` 原文件名）；同源重复切分拒绝；服务层校验操作者 `can_import_split`；API 测试 29 项全过（新增 3 项含真实 ffmpeg 小视频切分）；无 schema 变更
+- [x] 2026-12-23 16:30 离线视频导入/切分修正为超管网页流程（替代上一条“仅 CLI”的做法）：新增 `data_video` 第六表（按用户指定仅 8 列：`video_id` 自增、`raw_video`、`start_seconds`、`end_seconds`、`file_path`、`url`、`pet_size`、`segment_seconds`；CHECK/索引/迁移/down；ADR-0009）；权限总览的 canImportSplit 卡片 → `/app/data/import`（`@fastify/multipart` 上传、`outputDir` 本机绝对路径、1–10 秒、small/large、内存任务队列进度、完成后事务写 `data_video`；不建任务表、任务状态仅 API 内存；旧 `data` 不再写）；`test/data-video.test.ts` + `test/video-imports.test.ts` 后 API **33 passed**；无头 Edge 导入 E2E **17 项通过**（临时 2.3s 视频 → 3 片段/3 行，随后清理，未用用户视频）；无头 Edge 个人主页旧 E2E 29 项记录保留。
+- [x] 2026-12-23 16:57 修复导入页未选 MP4 时「开始切分」按钮被禁用且 `.button:disabled` 用 `cursor: wait`，鼠标显示转圈、误以为卡死：现在按钮仅上传中禁用，未选文件点击会明确提示先选择 MP4；重新进入导入页只恢复 queued/processing 任务，已完成历史任务不挡新上传；web typecheck/build 通过，无头 Edge 导入 E2E **19 项通过**。用户本人已用页面成功试切 177.341s 视频（5 秒/段、small、输出 `D:\nine-axis-label-data\media\slice`），`data_video` **36 行**（video_id 43–78）保存完好；测试未清理用户数据。
+- [x] 2026-12-24 离线切片去重（ADR-0010，不新增字段）：去重键=源文件 SHA-256 前12位 + `pet_size` + `segment_seconds`（三者同才拒；同源改 2 秒/5 秒或体型允许）。哈希从 `data_video.file_path` 文件名的 `{petSize}_{hash12}_` 段读取；`POST /api/video-imports` 上传完先算哈希查重，命中返回 409 `VIDEO_ALREADY_SPLIT` 并清临时文件，不建任务/目录/切片/行；`splitVideoFile`/CLI 同规则兜底；内存任务加 `errorCode`；`AppDataImportView.vue` 弹窗「该视频已经切分过」（原视频、已有秒数/体型；关闭/重新选择视频，Esc/遮罩可关）。现有 36 行（5秒/小体型，hash 083d08687000）无需回填即可识别。API tests **33 passed**（同参数重复409不新增、同源2秒大体型成功等）；无头 Edge 导入 E2E **24 项通过**（含重复弹窗/不增行/不建目录/重新选择清空）；web typecheck/build 通过；测试后仅保留用户 36 行。无 schema/迁移。
+- [x] 2026-12-24 10:32 用户要求清除数据库切分数据并启动项目：对 `data_video` 执行 `TRUNCATE TABLE data_video RESTART IDENTITY`，现 **0 行**，`video_id` 下次从 1 开始；`data` 仍 0 行。**本地旧切片文件未删**：`D:\nine-axis-label-data\media\slice` 仍有 36 个旧文件；如沿用该输出目录会遇 `FILE_EXISTS`，请换输出文件夹或另行要求清理旧文件。API `http://127.0.0.1:3000`（health/db ok）与 Web `http://127.0.0.1:5173`（`/app/data/import` 返回 200）均已运行。
+- [x] 2026-12-24 11:10 GPU 切片 FastAPI 完成（ADR-0011）：新增 `services/inference/main.py`（FastAPI `/health`、`POST /api/split-clip`，NVDEC `-hwaccel cuda -hwaccel_device GPU_ID` + `h264_nvenc -gpu GPU_ID`，preset p4/tune hq/rc vbr/cq 23；`GPU_ID` env 默认 0，`services/inference/.env.example`）、`requirements.txt`、README；`videoSplit.ts` 去掉本地 CPU ffmpeg，逐段用 Node fetch 调 FastAPI（315s 超时，无 CPU 回退），仍保留权限/去重/命名/data_video；`GPU_SPLIT_URL` env 默认 `http://127.0.0.1:8001`；根 `pnpm dev` 增加 inference 第三进程，`dev:inference` 可单独启动；无 Redis 队列，FastAPI 内 asyncio.Lock 串行；API tests **33 passed**（依赖 FastAPI 已启动）、无头 Edge 导入 E2E **24 项通过**、NVENC 小视频/带音频 720p 验证通过。用户 11:10 前已实际切出 `gugugaga.mp4` 185 行（5秒/small 36行1–36；2秒/small 89行37–125；3秒/large 60行126–185，输出 `D:\nine-axis-label-data\media\slices`），测试后保留；sequence 202，下一新行 203。`data` 0 行。
+- [x] 2026-12-24 11:40 按用户意见将 GPU 切片从 `services/inference` 迁到 **`apps/gpu-split`**（与 api/web/worker 同级，ADR-0012）：新增 apps/gpu-split README，移动 main.py/requirements/.env.example；`services/inference` 恢复后续 PyTorch 推理规划；根 `dev` 第三进程改名 gpu-split、新增 `dev:gpu-split`（保留 `dev:inference` 兼容别名）；API `GPU_SPLIT_URL` 仍指向 8001；ADR-0012 修订 ADR-0004 目录边界；同步所有文档路径。FastAPI 已从新路径重启 `/health` 正常；API/web 仍运行，用户 185 行数据保留。下一步：按用户要求做播放策略基准。
+- [x] 2026-12-24 11:38 2 秒片段播放基准：见 `D:\nine-axis-label-data\playback-bench-20261224\`（无节流：Range直连 median42.2ms / URL隐藏video预载38.3ms / Blob整段预取37.7ms；10Mbps/40ms：181/43(部分196)/26ms；20次快速点击最终46.9ms/187.9ms不卡死；结论：Range 206 为传输 + 当前/少量邻居显式 Blob 预取最稳，只存 URL 不等于缓存视频）。
+- [x] 2026-12-25 11:30 用户确认 FastAPI 与 TS 后端解耦/部署解耦，要求回退到 `services/inference`（ADR-0013 取代 ADR-0012）：从 apps/gpu-split 移回 main.py/requirements/.env.example/README，删除 apps/gpu-split；根 `dev` 第三进程恢复 `inference` / `pnpm dev:inference`（`dev:gpu-split` 仅兼容别名）；apps 恢复纯 TypeScript；语言边界恢复为仅 `services/inference` 可用 Python；API `GPU_SPLIT_URL`/8001/接口不变；FastAPI 新 job pwsh-5d30f4957f8d4397 已启动 health 正常；用户 185 行保留。播放基准结果未受影响。
+- [x] 2026-12-25 17:20 用户要求测试后上传 Git：API **33 tests**、类型检查（shared/api/web/worker）与全量 build、无头 Edge 导入 E2E **24 项**、个人主页 E2E **29 项**、首页开场 E2E **39 项**全部通过；测试后 setval `video_id` sequence 回当前最大 **185**（下一新行 186），用户 185 行保留；修复 `.gitignore` 的 `media/` 误忽略 `apps/api/src/media` 源码的问题（加否定例外）。准备 git add/commit/push origin main。
+- [ ] 下一步（按五表核心+data_video 逐项预告并确认）：用户点「再切一个视频」重新选文件后按 2 秒/5 秒等不同参数试切 → 切片列表/播放/渲染与数据导入/姿态/音频标注实际流程 → 超管建号界面与管理员按人权限/多人标注/审核/计件/离职/审计等按需扩展
 - [ ] 旧 P0/P1 排期与 T04–T23 旧任务卡（5 人/审核/计件/集群/向量推理等）暂不作为当前实施依据，待 PRD 升版与用户重新确认
 
 （按实际进展勾选维护：完成一项勾一项，不重写历史条目；新会话据此判断项目走到哪一步。）
 
 ## 3. AI 硬规则（违反即返工）
 
-1. **语言边界**：主链路一律 TypeScript（`apps/web`=Vue3+TS、`apps/api`=Node+TS、`apps/worker`=Node+TS）；Python 仅允许存在于 `services/inference`（独立推理服务）；主后端禁止 import torch；不引入 C/C++ 媒体组件。详见 ADR-0004。
+1. **语言边界**：主链路一律 TypeScript（`apps/web`=Vue3+TS、`apps/api`=Node+TS、`apps/worker`=Node+TS）；Python 仅允许存在于 `services/inference`（独立 GPU 切片 FastAPI + 后续批量推理）；主后端禁止 import torch；不引入 C/C++ 媒体组件。详见 ADR-0004、ADR-0011、ADR-0013。
 2. **真值口径**：PRD v2.7 是旧业务需求基线（`docs/PRD/`；v2.6 仅作历史保留）；**2026-12-22 起当前阶段的数据模型与实现口径以 ADR-0008 + `docs/数据模型对齐.md` 为准**；与旧 PRD 多标注/审核/计件/集群等条款冲突部分待 PRD 升版统一。旧口径中的数据库在线真值、`labels_txt` / `win_XXXXXX.txt` 训练导出真值、聚合结果与原始标注分区、禁止物理删除历史标注等原则在后续业务恢复时继续适用。
 3. **目录约定**：代码只进 `apps/`、`packages/`、`services/`；一次性与运维脚本进 `scripts/`；文档进 `docs/`；权重、数据集、视频、日志、图等产物一律不进仓库。
 4. **禁止事项**：不修改 `D:\Program Files\night_imu` 下任何文件（旧项目只读）；不把 `[待确认]` 参数当最终值写死。
@@ -72,6 +85,7 @@
 | 开发后端 | `apps/api/README.md` | PRD M3/M4/M5/M7、ADR-0002 |
 | 开发调度 | `apps/worker/README.md` | PRD M4/M15 |
 | 开发推理 | `services/inference/README.md` | PRD M9、ADR-0004 |
+| GPU 切片/推理 | `services/inference/README.md` | ADR-0011、ADR-0013 |
 | 部署 / 运维 | `docs/guides/README.md` | ADR-0003 |
 | 跑测试 | `tests/README.md` | PRD 各模块验收与必测清单 |
 
@@ -112,7 +126,7 @@ nine-axis-label/
 │       └── 模块注释规范.md
 ├── apps/                      # 主链路 TypeScript 应用
 │   ├── README.md
-│   ├── web/                   # Vue3 + Element Plus 前端（脚手架已就绪）
+│   ├── web/                   # Vue3 + Element Plus 前端（品牌首屏含开场三幕首版/登录/内部首页三栏目骨架/个人主页）
 │   │   └── README.md
 │   ├── api/                   # Fastify + Node+TS 后端服务（脚手架已就绪）
 │   │   └── README.md
