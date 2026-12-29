@@ -1,6 +1,6 @@
 # media（离线视频切分与导入任务）
 
-> 状态：2026-12-23 实现；离线视频切分第二版（超管网页导入 + `data_video` 表）。
+> 状态：2026-12-23 实现离线视频切分第二版（超管网页导入 + `data_video` 表）；2026-12-27 增加姿态实验切片预览（读 `data_video` 的只读分组与 Range 媒体接口，ADR-0014）。
 
 ## 职责
 
@@ -8,6 +8,8 @@
 - `videoImportJobs.ts`：上传后的进程内任务队列。记录 queued/processing/completed/failed、processed/total、错误；串行执行，同一时间一个活动任务；**不落库/不持久化**，API 重启丢失未完成任务。
 - `../routes/video-imports.ts`：`POST /api/video-imports`（multipart：`file`、`outputDir`、`segmentSeconds`、`petSize`；仅 `can_import_split`）——上传后先算源哈希并查重，同参数重复返回 `409 VIDEO_ALREADY_SPLIT`（不建任务、不建目录/切片/行）；`GET /api/video-imports/current` 与 `/api/video-imports/:jobId` 供页面轮询。
 - `../scripts/import-video.ts`：本机 CLI 仍保留为开发辅助，与网页 API 走同一服务层并写 `data_video`。
+- `poseGroups.ts` / `byteRange.ts`（2026-12-27）：姿态预览的纯函数——按 `(segment_seconds, pet_size)` 派生分组 key/排序/默认方案与参数成对校验；单段 HTTP Range 解析（`start-end`/`start-`/`-suffix`、越界截断、多段/非法 invalid）。
+- `../routes/pose-clips.ts`（2026-12-27）：`GET /api/pose/clips`（只读 `data_video` 分组与条目；三身份 active 登录可读；不读 `data`、不写结果）与 `GET /api/pose/clips/:videoId/video`（Range 200/206/416 + HEAD，按 videoId 查 `file_path`，不接收路径、不泄露路径、不使用 `data_video.url` 的 `file://`）。
 
 ## 数据与命名
 
@@ -22,11 +24,12 @@
 
 - `@fastify/multipart` 10.x；上传临时文件保存在系统临时目录，任务结束后清理；最大单文件 2 GB。
 - 任务状态只在 API 进程内存（`data_video` 无任务字段、不新增任务表）；任务对象有内存态 `errorCode` 供前端识别 `ALREADY_SPLIT`；刷新页面可查当前进行中任务，API 重启后未完成任务状态丢失但已入库记录保留。
-- 页面 `/app/data/import` 仅负责上传、进度与结果摘要；不做视频播放、缩略图或切片列表渲染（后续再做）。
+- 页面 `/app/data/import` 仅负责上传、进度与结果摘要；不做视频播放、缩略图或切片列表渲染（后续再做）。姿态视频预览由 `/app/pose` 独立页面通过 `/api/pose/clips` 读取 `data_video` 完成（2026-12-27）。
 
 ## 验证
 
 - `apps/api/test/video-split.test.ts`：时间戳/命名、权限拒绝、真实 ffmpeg 小视频切分、文件落盘、`data_video` 字段、重复切分拒绝。
 - `apps/api/test/video-imports.test.ts`：401/403、参数 400/坏视频失败、202 → 轮询 completed、`data_video` 行、当前任务恢复；同源同参数换目录 409 且不新增目录/行；同源改 2 秒/大体型允许并成功。
 - `apps/api/test/data-video.test.ts`：`data_video` 八列、自增主键与 CHECK 约束。
+- `apps/api/test/byte-range.test.ts`、`pose-groups.test.ts`、`pose-clips.test.ts`：Range 解析、分组/参数、三角色读取、206/416/HEAD/404、不泄露路径（2026-12-27；自建临时行清理，不改 185 行/`data`）。
 - 真实视频由用户本人在页面 `权限总览 → 数据导入与切分` 上传并选择输出文件夹；测试只用临时生成的 2–3 秒小视频。

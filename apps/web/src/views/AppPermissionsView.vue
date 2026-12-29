@@ -59,7 +59,7 @@ const allowedCount = computed(() => PROFILE_PERMISSIONS.filter((item) => user.va
       <span class="note-mark" aria-hidden="true">i</span>
       <div>
         <p>权限位来自当前账号的 <strong>role</strong> 表角色设定，个人主页只做展示，不能直接修改权限。</p>
-        <p>“数据导入与切分”在 <code>can_import_split</code> 为允许时可直接点击，进入离线视频上传与切分页；没有该权限时保持只读。</p>
+        <p>“数据导入与切分”在 <code>can_import_split</code> 为允许时可直接点击，进入 CSV 切分计划页；没有该权限时保持只读。</p>
       </div>
     </section>
 

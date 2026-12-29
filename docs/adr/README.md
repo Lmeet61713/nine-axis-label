@@ -1,5 +1,5 @@
 # adr
-> 状态：ADR-0001~0005（2026-12-17）+ ADR-0006（2026-12-18，v2.6 口径与首期技术栈）+ ADR-0007（2026-12-20，三角色与计件账本口径）+ ADR-0008（2026-12-22，首期五表最小核心模型）+ ADR-0009（2026-12-23，离线视频切分 data_video 表与网页导入边界）+ ADR-0010（2026-12-24，离线切片按源哈希+秒数+体型去重，不新增字段）+ ADR-0011（2026-12-24，离线切片改用 GPU + FastAPI，GPU_ID 环境变量）+ ~~ADR-0012（2026-12-24，GPU 切片提升为 `apps/gpu-split` 一级应用，修订目录边界；2026-12-25 由 ADR-0013 取代）~~ + ADR-0013（2026-12-25，GPU 切片服务回退到 `services/inference`）
+> 状态：ADR-0001~0005（2026-12-17）+ ADR-0006（2026-12-18，v2.6 口径与首期技术栈）+ ADR-0007（2026-12-20，三角色与计件账本口径）+ ADR-0008（2026-12-22，首期五表最小核心模型）+ ADR-0009（2026-12-23，离线视频切分 data_video 表与网页导入边界）+ ADR-0010（2026-12-24，离线切片按源哈希+秒数+体型去重，不新增字段）+ ADR-0011（2026-12-24，离线切片改用 GPU + FastAPI，GPU_ID 环境变量）+ ~~ADR-0012（2026-12-24，GPU 切片提升为 `apps/gpu-split` 一级应用，修订目录边界；2026-12-25 由 ADR-0013 取代）~~ + ADR-0013（2026-12-25，GPU 切片服务回退到 `services/inference`）+ ADR-0014（2026-12-27，姿态标注实验切片预览读 `data_video`、按秒数/体型分组、Windows Fastify Range → Linux Nginx Range，暂不改 `data`）+ ADR-0015（2026-12-28，`data` 更名 `data_pose`；CSV 驱动 2 秒窗、严格行/窗口校验、计划文件存储、txt-only 与 data_pose/data_video 写入，不上 GPU/分布式）
 
 ## 目的
 记录架构决策（Architecture Decision Record）：为什么选这个方案、放弃了什么、后果是什么。供 AI 与开发者在改动架构相关代码前快速对齐口径。
@@ -25,9 +25,13 @@
   - [ADR-0012-GPU切片提升为apps一级应用.md](ADR-0012-GPU切片提升为apps一级应用.md) —— ~~用户指出项目将作为模块接入别人系统，GPU FastAPI 至少应与 api/web/worker 同级；将应用从 services/inference 迁到 `apps/gpu-split`，修订 ADR-0004 目录边界~~（**2026-12-25 由 ADR-0013 取代**）
 - 2026-12-25 新增：
   - [ADR-0013-GPU切片服务回退到services-inference.md](ADR-0013-GPU切片服务回退到services-inference.md) —— 用户确认 FastAPI 与 TS 后端解耦、服务器部署也解耦，回退到 `services/inference`；`apps/` 恢复纯 TypeScript（api/web/worker），根 `dev` 第三进程恢复 `inference` / `pnpm dev:inference`（`dev:gpu-split` 仅兼容别名）；GPU FastAPI 接口/GPU_ID/8001 端口与用户数据不变
+- 2026-12-27 新增：
+  - [ADR-0014-姿态标注实验切片预览与多切分方案.md](ADR-0014-姿态标注实验切片预览与多切分方案.md) —— 用户确认 `data` 字段先不改、不把 185 条实验切片物化为 `data`；姿态页只读 `data_video` 预览，不建 N 张表，按 `(segment_seconds, pet_size)` 实时分组（2/3/5 秒与体型）；三角色均可看；Windows 开发用 Fastify Range，Linux 上线仍用 Range 并改 Nginx；正式 `data` 与 `video_id` 外键待 CSV→切分文档→超管审核→执行切分/txt 流程；`segmentSeconds` 分配校验后续再做
+- 2026-12-28 新增：
+  - [ADR-0015-CSV切分计划与data_pose窗口写入.md](ADR-0015-CSV切分计划与data_pose窗口写入.md) —— 用户确认 `data` 更名 `data_pose`；CSV 驱动固定 2 秒窗/120 槽、窗口内现存行全部有效且有效行≥100；`data_pose.video_id` 唯一外键→`data_video.video_id`，新增 `data_video.materialized`；计划存 JSON 文件、同页审阅确认、单机串行、txt-only 不生成实体切片/不使用 GPU；真实视频时钟精度本轮不验证
 
 ## 规划内容
-- 上述 0001~0005 五篇初始 ADR + 0006/0007；后续随项目演进的重大决策（缓存策略、部署扩容、媒体存储等）陆续追加
+- 上述 0001~0005 五篇初始 ADR + 0006~0015；后续随项目演进的重大决策（缓存策略、部署扩容、媒体存储等）陆续追加
 
 ## 入口文档
 1. 根 [AGENTS.md](../../AGENTS.md) → 本目录
@@ -35,7 +39,7 @@
 3. 术语见 [glossary.md](../glossary.md)
 
 ## 约束
-- **新增 ADR 规则**：编号顺延（下一篇 0014），文件名格式 `ADR-XXXX-短标题.md`，每篇含背景/决策/备选/后果
+- **新增 ADR 规则**：编号顺延（下一篇 0016），文件名格式 `ADR-XXXX-短标题.md`，每篇含背景/决策/备选/后果
 - 已 Accepted 的 ADR 不允许就地修改；需要变更时写新 ADR 并注明取代（Supersedes）旧篇，旧篇标注 Superseded
 - ADR-0001~0005 写作于 v2.4/v2.5 时期，其中与 PRD v2.6 冲突的条款已由 ADR-0006 部分取代；ADR-0006 中审核员/计件相关条款由 ADR-0007 修订；**2026-12-22 起，涉及旧 6 表/T03b 数据模型及旧多人标注/审核/计件口径的条款由 ADR-0008 阶段性取代**；其余冲突项详见 [tasks.md](../tasks.md) §7、PRD v2.7 与 [数据模型对齐.md](../数据模型对齐.md)
 - 只放 Markdown；与需求无关的细节留在 PRD，与实现无关的取舍不在 ADR 展开

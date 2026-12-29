@@ -1,0 +1,404 @@
+/**
+ * 模块：CSV 切分计划 HTTP 全流程测试（CSV 切分计划 · 2026-12-28）
+ * 职责：覆盖权限、multipart 扫描→待审→窗口分页→确认→txt/data_pose/data_video 写入；同时验证两种 CSV 时间格式和重复执行拒绝。
+ * 边界：使用真实 PostgreSQL、临时 30 秒合成视频与临时计划根/输出目录；不启动监听端口、不访问真实视频；结束后清理本测试自己的行与目录。
+ * 关联：routes/split-plans.ts、split/planRunner.ts、split/executor.ts、split/planner.ts。
+ */
+import { spawnSync } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import { existsSync } from 'node:fs'
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import type { FastifyInstance } from 'fastify'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { buildApp } from '../src/app.ts'
+import { seedDevAccounts } from '../src/auth/seed-dev-accounts.ts'
+import { disconnectDatabase, prisma } from '../src/db/prisma.ts'
+import { CST_OFFSET_MS } from '../src/split/time.ts'
+import type { PublicPlan, WindowRecord } from '../src/split/types.ts'
+
+const AXES = ['ax', 'ay', 'az', 'gx', 'gy', 'gz', 'mx', 'my', 'mz']
+const BASE_MS = Date.UTC(2026, 11, 28, 12, 30, 22) - CST_OFFSET_MS
+const VIDEO_NAME = 'TEST_20261228123022.mp4'
+const suffix = randomUUID().replaceAll('-', '').slice(0, 10)
+const sourceTables: string[] = []
+
+let app: FastifyInstance
+let tempRoot = ''
+let planRoot = ''
+let videoDir = ''
+let superadminCookie = ''
+let adminCookie = ''
+let annotatorCookie = ''
+
+function pad(value: number, length = 2): string {
+  return String(value).padStart(length, '0')
+}
+
+function compactHundredths(ms: number): string {
+  const date = new Date(ms + CST_OFFSET_MS)
+  const hundredths = pad(Math.floor(date.getUTCMilliseconds() / 10))
+  return `${pad(date.getUTCFullYear() % 100)}${pad(date.getUTCMonth() + 1)}${pad(date.getUTCDate())}${pad(
+    date.getUTCHours(),
+  )}${pad(date.getUTCMinutes())}${pad(date.getUTCSeconds())}.${hundredths}`
+}
+
+function ddMmYyyy(ms: number): string {
+  const date = new Date(ms + CST_OFFSET_MS)
+  return `${pad(date.getUTCDate())}/${pad(date.getUTCMonth() + 1)}/${date.getUTCFullYear()} ${pad(
+    date.getUTCHours(),
+  )}:${pad(date.getUTCMinutes())}:${pad(date.getUTCSeconds())}.${pad(date.getUTCMilliseconds(), 3)}`
+}
+
+function makeFirstCsv(): string {
+  const lines = ['序列号,时序']
+  for (let index = 0; index < 1800; index += 1) {
+    const timeMs = BASE_MS + Math.round(index * (1000 / 60) / 10) * 10
+    lines.push(`${index},${compactHundredths(timeMs)}`)
+  }
+  return `${lines.join('\n')}\n`
+}
+
+function makeSecondCsv(): string {
+  const header = [
+    'id',
+    'device_id',
+    'imei',
+    'sample_time',
+    ...AXES,
+    'svm',
+    'gyro_mag',
+    'classified_state',
+    'activity_id',
+    'created_at',
+    'source_protocol',
+  ]
+  const lines = [header.join(',')]
+  for (let index = 0; index < 1800; index += 1) {
+    const timeMs = BASE_MS + Math.round(index * (1000 / 60))
+    lines.push(
+      [
+        String(10000001 + index),
+        '2192',
+        '868264078432351',
+        ddMmYyyy(timeMs),
+        ...AXES.map((_, axisIndex) => String(1000 + axisIndex + index)),
+        '4185.327466',
+        '2004.699978',
+        '',
+        '',
+        '28/12/2026 12:33:22',
+        '240',
+      ].join(','),
+    )
+  }
+  return `${lines.join('\n')}\n`
+}
+
+function cookieOf(response: { headers: Record<string, unknown> }): string {
+  const raw = response.headers['set-cookie']
+  const first = Array.isArray(raw) ? raw[0] : raw
+  return typeof first === 'string' ? (first.split(';')[0] ?? '') : ''
+}
+
+async function login(username: string, password: string): Promise<string> {
+  const response = await app.inject({ method: 'POST', url: '/api/auth/login', payload: { username, password } })
+  return cookieOf(response)
+}
+
+function makeMultipart(fields: Record<string, string>, file: { name: string; content: Buffer } | null): { payload: Buffer; headers: Record<string, string> } {
+  const boundary = `----nineAxisSplitTest${randomUUID().replaceAll('-', '')}`
+  const chunks: Buffer[] = []
+  for (const [name, value] of Object.entries(fields)) {
+    chunks.push(Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="${name}"\r\n\r\n${value}\r\n`))
+  }
+  if (file) {
+    chunks.push(
+      Buffer.from(
+        `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${file.name}"\r\nContent-Type: text/csv\r\n\r\n`,
+      ),
+    )
+    chunks.push(file.content)
+    chunks.push(Buffer.from('\r\n'))
+  }
+  chunks.push(Buffer.from(`--${boundary}--\r\n`))
+  return { payload: Buffer.concat(chunks), headers: { 'content-type': `multipart/form-data; boundary=${boundary}` } }
+}
+
+async function submitPlan(cookie: string | null, fields: Record<string, string>, fileName: string, content: Buffer) {
+  const multipart = makeMultipart(fields, { name: fileName, content })
+  return app.inject({
+    method: 'POST',
+    url: '/api/split-plans',
+    payload: multipart.payload,
+    headers: { ...multipart.headers, ...(cookie ? { cookie } : {}) },
+  })
+}
+
+async function currentPlan(cookie: string): Promise<PublicPlan | null> {
+  const response = await app.inject({ method: 'GET', url: '/api/split-plans/current', headers: { cookie } })
+  expect(response.statusCode).toBe(200)
+  return (response.json() as { plan: PublicPlan | null }).plan
+}
+
+async function waitForStatus(status: PublicPlan['status'], timeoutMs = 15_000): Promise<PublicPlan> {
+  const started = Date.now()
+  while (Date.now() - started < timeoutMs) {
+    const plan = await currentPlan(superadminCookie)
+    if (plan && plan.status === status) return plan
+    await new Promise((resolvePromise) => setTimeout(resolvePromise, 60))
+  }
+  const last = await currentPlan(superadminCookie)
+  throw new Error(`计划未进入 ${status}，当前：${last?.status ?? 'null'} ${last?.error?.message ?? ''}`)
+}
+
+async function cleanupSourceTable(sourceTable: string): Promise<void> {
+  const poses = await prisma.dataPose.findMany({ where: { sourceTable }, select: { txtId: true, videoId: true } })
+  const ids = poses.map((pose) => pose.txtId)
+  const videoIds = poses.map((pose) => pose.videoId)
+  if (ids.length > 0) await prisma.annotationResult.deleteMany({ where: { dataId: { in: ids } } })
+  if (ids.length > 0) await prisma.dataPose.deleteMany({ where: { txtId: { in: ids } } })
+  if (videoIds.length > 0) await prisma.dataVideo.deleteMany({ where: { videoId: { in: videoIds } } })
+}
+
+beforeAll(async () => {
+  tempRoot = await mkdtemp(join(tmpdir(), 'nine-axis-split-api-'))
+  planRoot = join(tempRoot, 'plans')
+  videoDir = join(tempRoot, 'videos')
+  await mkdir(videoDir, { recursive: true })
+  process.env.SPLIT_PLAN_ROOT = planRoot
+  const generated = spawnSync(
+    'ffmpeg',
+    [
+      '-y',
+      '-hide_banner',
+      '-loglevel',
+      'error',
+      '-f',
+      'lavfi',
+      '-i',
+      'color=c=gray:s=320x180:r=30',
+      '-t',
+      '30',
+      '-c:v',
+      'libx264',
+      '-preset',
+      'ultrafast',
+      '-pix_fmt',
+      'yuv420p',
+      '-an',
+      join(videoDir, VIDEO_NAME),
+    ],
+    { encoding: 'utf8', windowsHide: true },
+  )
+  if (generated.status !== 0) throw new Error(`fixture ffmpeg failed: ${generated.stderr}`)
+  app = buildApp()
+  await app.ready()
+  await seedDevAccounts()
+  superadminCookie = await login('superadmin', '123456')
+  adminCookie = await login('admin', '123456')
+  annotatorCookie = await login('annotator', '123456')
+})
+
+afterAll(async () => {
+  for (const table of sourceTables) await cleanupSourceTable(table).catch(() => undefined)
+  await app?.close()
+  await disconnectDatabase()
+  delete process.env.SPLIT_PLAN_ROOT
+  if (tempRoot) await rm(tempRoot, { recursive: true, force: true })
+})
+
+describe('CSV 切分计划 HTTP 全流程', () => {
+  it('未登录 401，非超管 403', async () => {
+    const current = await app.inject({ method: 'GET', url: '/api/split-plans/current' })
+    expect(current.statusCode).toBe(401)
+    const fields = { videoDir, outputDir: join(tempRoot, 'out-forbidden'), petSize: 'small' }
+    const csv = Buffer.from(makeFirstCsv(), 'utf8')
+    for (const cookie of [adminCookie, annotatorCookie]) {
+      const response = await submitPlan(cookie, fields, `forbidden_${suffix}.csv`, csv)
+      expect(response.statusCode).toBe(403)
+    }
+  })
+
+  it('第一张格式：上传→扫出 15 窗→确认→txt/data_pose/data_video；完成后不能重复执行', async () => {
+    const csvName = `first_${suffix}.csv`
+    const sourceTable = csvName
+    sourceTables.push(sourceTable)
+    const outputDir = join(tempRoot, 'out-first')
+    const uploaded = await submitPlan(superadminCookie, { videoDir, outputDir, petSize: 'small' }, csvName, Buffer.from(makeFirstCsv(), 'utf8'))
+    expect(uploaded.statusCode).toBe(202)
+    const { planId } = uploaded.json() as { planId: string }
+    expect(planId).toMatch(/^sp-\d{14}-[0-9a-f]{8}$/)
+
+    const pending = await waitForStatus('pending_review')
+    expect(pending.planId).toBe(planId)
+    expect(pending.plan).not.toBeNull()
+    expect(pending.plan?.windowCount).toBe(15)
+    expect(pending.plan?.warnings).toEqual([])
+    expect(pending.plan?.source).toMatchObject({
+      filename: csvName,
+      timeColumn: '时序',
+      timeFormat: 'YYMMDDHHmmss[.f]',
+      sequenceColumn: '序列号',
+      rowsRead: 1800,
+    })
+
+    const windowsResponse = await app.inject({
+      method: 'GET',
+      url: `/api/split-plans/${planId}/windows?page=1&pageSize=20`,
+      headers: { cookie: superadminCookie },
+    })
+    expect(windowsResponse.statusCode).toBe(200)
+    const windows = windowsResponse.json() as { total: number; items: WindowRecord[] }
+    expect(windows.total).toBe(15)
+    expect(windows.items).toHaveLength(15)
+    expect(windows.items[0]).toMatchObject({ winId: 0, rowStart: 0, rowEnd: 119, nRows: 120, quality: 'ok' })
+    expect(windows.items[14]).toMatchObject({ winId: 14, rowStart: 1680, rowEnd: 1799, nRows: 120 })
+
+    const confirm = await app.inject({
+      method: 'POST',
+      url: `/api/split-plans/${planId}/confirm`,
+      headers: { cookie: superadminCookie },
+      payload: { planHash: pending.plan?.planHash, acknowledgedWarnings: true },
+    })
+    expect(confirm.statusCode).toBe(202)
+    const completed = await waitForStatus('completed')
+    expect(completed.planId).toBe(planId)
+    expect(completed.result).toMatchObject({ txtCount: 15, dataPoseCount: 15, dataVideoCount: 15 })
+    expect(completed.error).toBeNull()
+
+    expect((await readdir(outputDir)).sort()).toEqual(['labels_txt'])
+    const txtNames = (await readdir(join(outputDir, 'labels_txt'))).sort()
+    expect(txtNames).toHaveLength(15)
+    expect(txtNames[0]).toBe('win_000000.txt')
+    const firstTxt = await readFile(join(outputDir, 'labels_txt', 'win_000000.txt'), 'utf8')
+    expect(firstTxt).toContain('win_id=0\n')
+    expect(firstTxt).toContain(`video_name=${VIDEO_NAME}\n`)
+    expect(firstTxt).toContain('row_start=0\nrow_end=119\n')
+    expect(firstTxt).toContain('t_start=2026-12-28 12:30:22.000\n')
+    expect(firstTxt).toContain('t_end=2026-12-28 12:30:24.000\n')
+    expect(firstTxt).toContain('quality=ok\nn_rows=120\n')
+    expect(firstTxt).toContain('mode=none\nsplit=-1\nsplit_sec=-1.000\n')
+    expect(firstTxt).toContain('has_label=0\npartial=0\nhas_boundary=0\nboundary_class=120\n')
+    expect(firstTxt).toContain('p_站=0.0000\n')
+    expect(firstTxt).toMatch(/\nupdated=\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\n$/)
+
+    const poses = await prisma.dataPose.findMany({
+      where: { sourceTable },
+      orderBy: { startMs: 'asc' },
+      include: { video: true },
+    })
+    expect(poses).toHaveLength(15)
+    expect(poses.every((pose) => pose.video.materialized === false)).toBe(true)
+    expect(poses[0]).toMatchObject({
+      sourceTable,
+      video: {
+        rawVideo: VIDEO_NAME,
+        startSeconds: 0,
+        endSeconds: 2,
+        petSize: 'small',
+        segmentSeconds: 2,
+      },
+    })
+    expect(poses[14]?.video.startSeconds).toBe(28)
+    expect(poses[14]?.video.endSeconds).toBe(30)
+    expect(poses[0]?.videoId).toBe(poses[0]?.video.videoId)
+    expect(Number(poses[0]?.startMs)).toBe(BASE_MS)
+    expect(Number(poses[0]?.endMs)).toBe(BASE_MS + 2000)
+    expect(poses.every((pose) => pose.txtId.startsWith(`${planId}_win_`))).toBe(true)
+
+    const again = await app.inject({
+      method: 'POST',
+      url: `/api/split-plans/${planId}/confirm`,
+      headers: { cookie: superadminCookie },
+      payload: { planHash: pending.plan?.planHash, acknowledgedWarnings: true },
+    })
+    expect(again.statusCode).toBe(409)
+    expect(again.json()).toMatchObject({ error: 'PLAN_NOT_PENDING' })
+
+    await cleanupSourceTable(sourceTable)
+    expect(existsSync(outputDir)).toBe(true)
+  }, 30_000)
+
+  it('第二张格式：CSV 再次扫描/确认可跑通（sample_time/dd-MM-yyyy，空可选列不阻断）', async () => {
+    const csvName = `second_${suffix}.csv`
+    const sourceTable = csvName
+    sourceTables.push(sourceTable)
+    const outputDir = join(tempRoot, 'out-second')
+    const uploaded = await submitPlan(
+      superadminCookie,
+      { videoDir, outputDir, petSize: 'large' },
+      csvName,
+      Buffer.from(makeSecondCsv(), 'utf8'),
+    )
+    expect(uploaded.statusCode).toBe(202)
+    const pending = await waitForStatus('pending_review')
+    expect(pending.plan?.windowCount).toBe(15)
+    expect(pending.plan?.source).toMatchObject({
+      timeColumn: 'sample_time',
+      timeFormat: 'DD/MM/YYYY HH:mm:ss[.f]',
+      sequenceColumn: null,
+      rowsRead: 1800,
+    })
+    const confirm = await app.inject({
+      method: 'POST',
+      url: `/api/split-plans/${pending.planId}/confirm`,
+      headers: { cookie: superadminCookie },
+      payload: { planHash: pending.plan?.planHash, acknowledgedWarnings: true },
+    })
+    expect(confirm.statusCode).toBe(202)
+    const completed = await waitForStatus('completed')
+    expect(completed.planId).toBe(pending.planId)
+    expect(completed.result).toMatchObject({ txtCount: 15, dataPoseCount: 15, dataVideoCount: 15 })
+    const poses = await prisma.dataPose.findMany({ where: { sourceTable }, include: { video: true } })
+    expect(poses).toHaveLength(15)
+    expect(poses.every((pose) => pose.video.petSize === 'large')).toBe(true)
+    expect((await readdir(join(outputDir, 'labels_txt'))).length).toBe(15)
+    await cleanupSourceTable(sourceTable)
+  }, 30_000)
+
+  it('有窗口被剔除时必须确认警告；确认后只写保留窗口', async () => {
+    const csvName = `short_${suffix}.csv`
+    const sourceTable = csvName
+    sourceTables.push(sourceTable)
+    const outputDir = join(tempRoot, 'out-warning')
+    const lines = makeFirstCsv().split('\n').filter((line) => line.length > 0)
+    const shortCsv = `${[lines[0], ...lines.slice(1, 181)].join('\n')}\n`
+    const uploaded = await submitPlan(
+      superadminCookie,
+      { videoDir, outputDir, petSize: 'small' },
+      csvName,
+      Buffer.from(shortCsv, 'utf8'),
+    )
+    expect(uploaded.statusCode).toBe(202)
+    const pending = await waitForStatus('pending_review')
+    expect(pending.plan?.windowCount).toBe(1)
+    expect(pending.plan?.warnings.length).toBeGreaterThan(0)
+    expect(pending.plan?.counts).toMatchObject({ candidateWindows: 2, keptWindows: 1, rejectedLt100: 1 })
+
+    const withoutAck = await app.inject({
+      method: 'POST',
+      url: `/api/split-plans/${pending.planId}/confirm`,
+      headers: { cookie: superadminCookie },
+      payload: { planHash: pending.plan?.planHash, acknowledgedWarnings: false },
+    })
+    expect(withoutAck.statusCode).toBe(409)
+    expect(withoutAck.json()).toMatchObject({ error: 'WARNINGS_NOT_ACKNOWLEDGED' })
+    expect((await currentPlan(superadminCookie))?.status).toBe('pending_review')
+
+    const confirm = await app.inject({
+      method: 'POST',
+      url: `/api/split-plans/${pending.planId}/confirm`,
+      headers: { cookie: superadminCookie },
+      payload: { planHash: pending.plan?.planHash, acknowledgedWarnings: true },
+    })
+    expect(confirm.statusCode).toBe(202)
+    const completed = await waitForStatus('completed')
+    expect(completed.planId).toBe(pending.planId)
+    expect(completed.result).toMatchObject({ txtCount: 1, dataPoseCount: 1, dataVideoCount: 1 })
+    expect(await prisma.dataPose.count({ where: { sourceTable } })).toBe(1)
+    expect((await readdir(join(outputDir, 'labels_txt'))).sort()).toEqual(['win_000000.txt'])
+    await cleanupSourceTable(sourceTable)
+  }, 30_000)
+})

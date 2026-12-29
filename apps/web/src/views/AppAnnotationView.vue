@@ -1,8 +1,8 @@
 <!--
-  模块：标注栏目占位页（/app/pose、/app/audio，T05 内部首页三栏目）
-  职责：按路由 props 的 kind 展示“姿态标注 / 音频标注”的即将开放说明、宠物插画、无标注权限提示与返回内部首页入口。
-  边界：本轮不实现标注交互、上传/播放、任务或提交；页面不含可点击的假开始按钮；鉴权由路由守卫负责。
-  关联：appSections.ts、components/AppShell.vue、components/PetMascot.vue、router/index.ts、stores/auth.ts。
+  模块：音频标注占位页（/app/audio，T05 内部首页三栏目）
+  职责：按路由 props 的 kind 展示音频标注的即将开放说明、宠物插画、无标注权限提示与返回内部首页入口。
+  边界：仅用于 /app/audio 占位；姿态标注（/app/pose）已由 AppPoseView 提供实验切片预览；本页不实现标注交互、上传/播放、任务或提交，不含可点击的假开始按钮。
+  关联：appSections.ts、components/AppShell.vue、components/PetMascot.vue、router/index.ts、views/AppPoseView.vue、stores/auth.ts。
 -->
 <script setup lang="ts">
 import { computed } from 'vue'

@@ -1,8 +1,8 @@
 <!--
   模块：了解项目页（/app/about，T05 内部首页三栏目）
   职责：在内部壳内用简洁内容介绍宠派智能科技、Nine Axis Label 定位、三个栏目与当前建设阶段。
-  边界：仅复用已有可靠品牌/阶段口径，不展开旧 PRD 未落地的多人标注/审核/计件细节，不展示未验证数据；鉴权由路由守卫负责。
-  关联：appSections.ts、components/AppShell.vue、components/PetMascot.vue；项目定位见根 README/当前五表口径。
+  边界：仅复用已有可靠品牌/阶段口径，不展开旧 PRD 未落地的多人标注/审核/计件细节，不展示未验证数据；姿态页当前只做实验切片预览；鉴权由路由守卫负责。
+  关联：appSections.ts、components/AppShell.vue、components/PetMascot.vue、views/AppPoseView.vue；项目定位见根 README/当前五表口径。
 -->
 <script setup lang="ts">
 import { RouterLink } from 'vue-router'
@@ -39,15 +39,15 @@ import PetMascot from '../components/PetMascot.vue'
         <ul class="section-list">
           <li v-for="section in APP_SECTIONS" :key="section.id">
             <strong>{{ section.title }}</strong>
-            <span>{{ section.upcoming ? '即将开放' : '项目介绍' }}</span>
+            <span>{{ section.id === 'about' ? '项目介绍' : section.upcoming ? '即将开放' : '实验预览' }}</span>
           </li>
         </ul>
       </article>
 
       <article class="about-card">
-        <p class="card-index">03</p>
-        <h2>现在进行到哪</h2>
-        <p>内部首页已经就绪；姿态标注与音频标注正在建设中，入口暂为“即将开放”占位页。账号管理与更多标注能力将按计划逐步接入。</p>
+          <p class="card-index">03</p>
+          <h2>现在进行到哪</h2>
+          <p>内部首页已经就绪；姿态标注已接入实验切片的视频预览，可按切分方案逐段播放，正式标注待 CSV 切分流程完成后接入；音频标注仍在建设中。</p>
       </article>
     </div>
 

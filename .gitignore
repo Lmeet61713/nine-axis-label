@@ -38,3 +38,9 @@ logs/
 # OS
 .DS_Store
 Thumbs.db
+
+# 测试样例数据（用户确认随仓库提交，便于拷贝复现）
+!model_data/
+!model_data/**
+# 超过 GitHub 100MiB 单文件限制，仅保留本地
+model_data/video/20261228123025.mp4

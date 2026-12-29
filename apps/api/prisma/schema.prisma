@@ -1,5 +1,5 @@
 // 模块：Prisma schema（五表最小核心模型 + 离线切片表）
-// 职责：定义 role / user / data / annotation_result / salary_counter 五张核心表、离线切分结果表 data_video 与用户状态枚举。
+// 职责：定义 role / user / data_pose / annotation_result / salary_counter 五张核心表、离线切分结果表 data_video 与用户状态枚举。
 // 边界：data_video 只记录切片元数据（自增主键、raw_video、起止秒数、file_path、url、pet_size、segment_seconds）；不含登录会话、审计、集群、5 人标注、审核、返工、金额薪资等后续扩展表。
 // 关联：docs/数据模型对齐.md、docs/adr/ADR-0008-首期五表最小核心模型.md、docs/adr/ADR-0009-离线视频切分data_video表.md；旧 T03b-1 六表方案已作废。
 
@@ -52,17 +52,19 @@ model User {
   @@map("user")
 }
 
-model Data {
+model DataPose {
   txtId       String   @id @map("txt_id") @db.VarChar(64)
   sourceTable String   @map("source_table") @db.VarChar(128)
   startMs     BigInt   @map("start_ms")
   endMs       BigInt   @map("end_ms")
   videoUrl    String   @map("video_url") @db.Text
+  videoId     Int      @unique @map("video_id")
   createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
 
   annotationResult AnnotationResult?
+  video            DataVideo        @relation(fields: [videoId], references: [videoId], onDelete: Restrict)
 
-  @@map("data")
+  @@map("data_pose")
 }
 
 model AnnotationResult {
@@ -72,7 +74,7 @@ model AnnotationResult {
   label       String   @db.VarChar(100)
   annotatedAt DateTime @default(now()) @map("annotated_at") @db.Timestamptz(6)
 
-  data      Data @relation(fields: [dataId], references: [txtId], onDelete: Restrict)
+  data      DataPose @relation(fields: [dataId], references: [txtId], onDelete: Restrict)
   annotator User @relation(fields: [annotatorId], references: [userId], onDelete: Restrict)
 
   @@index([annotatorId])
@@ -99,7 +101,9 @@ model DataVideo {
   url            String  @db.Text
   petSize        String  @map("pet_size") @db.VarChar(8)
   segmentSeconds Int     @map("segment_seconds")
+  materialized   Boolean @default(true) @map("materialized")
 
+  dataPoses DataPose[]
   @@index([rawVideo])
   @@map("data_video")
 }

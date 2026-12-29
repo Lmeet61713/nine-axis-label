@@ -1,10 +1,10 @@
 # web
 
-> 状态：品牌首屏（含 2026-12-23 开场三幕首版）、开发登录、内部首页三栏目骨架、个人主页第一版与超管离线视频导入页已就绪——`/` 为宠派智能科技品牌首屏；`/login` 为真实登录界面，成功后进 `/app`；`/app` 为统一内部首页（顶栏与首页提供“了解项目 / 姿态标注 / 音频标注”，了解项目为简介页，姿态/音频为“即将开放”占位页）；顶栏头像进入 `/app/profile` 个人主页（改密、只读权限总览、隐私说明、退出登录、开发期注销）；超管从权限总览点击「数据导入与切分」进入 `/app/data/import` 上传 MP4 并查看切分进度/完成摘要；`/scaffold` 为原脚手架首页。真实标注流程、切片视频播放/渲染、超管建号界面与管理页面尚未接入。
+> 状态：品牌首屏（含 2026-12-23 开场三幕首版）、开发登录、内部首页三栏目、个人主页第一版、**CSV 切分计划页（2026-12-28，ADR-0015）**与**姿态标注实验切片视频预览（2026-12-27，ADR-0014）**已就绪——`/app/data/import` 允许超管上传 CSV + 视频文件夹 + 输出文件夹，扫描 2 秒窗计划后同页审阅/确认，执行只输出 txt 并写 `data_pose`/`data_video`；姿态页 `/app/pose` 只读展示已实体化的切片。正式标注/标签提交、物理视频切片、真实视频时钟校准与分配页面尚未接入。
 
 ## 目的
 
-浏览器端应用：品牌首屏、开发登录、内部首页三栏目骨架，后续承接标注工作台（逐段打标、提交等）与管理端（账号/进度/导出等）。当前内部页只做统一入口、简介与占位，不伪造统计或标注交互。
+浏览器端应用：品牌首屏、开发登录、内部首页三栏目，当前姿态页已接入实验切片预览播放器，后续承接正式标注工作台（逐段打标、提交等）与管理端（账号/进度/导出等）。当前不伪造统计或标注交互。
 
 ## 技术栈
 
@@ -15,11 +15,13 @@
 ## 当前内容
 
 - `src/main.ts`：挂载 Pinia、Router、Element Plus（中文 locale）与全局样式；Pinia 先于 Router 安装，供路由守卫读取登录态
-- `src/router/index.ts`：公开路由 `/` → `LandingView`、`/login` → `LoginView`、`/scaffold` → `HomeView`，`/landing` 重定向到 `/`；内部路由 `/app` 使用同时含顶栏与 `RouterView` 的 `AppShell`，子路由为 `''`（内部首页）、`about`（了解项目）、`pose`（姿态标注）、`audio`（音频标注）、`profile`（个人主页）、`profile/permissions`（权限总览）、`data/import`（离线视频导入与切分）；`beforeEach` 在首次需要时 `loadSession()`，未登录访问 `/app*` → `/login?redirect=...`，已登录访问 `/login` → 安全 redirect 或 `/app`；`afterEach` 更新标题
+- `src/router/index.ts`：公开路由 `/` → `LandingView`、`/login` → `LoginView`、`/scaffold` → `HomeView`，`/landing` 重定向到 `/`；内部路由 `/app` 使用同时含顶栏与 `RouterView` 的 `AppShell`，子路由为 `''`（内部首页）、`about`（了解项目）、`pose`（姿态标注 → `AppPoseView` 视频预览）、`audio`（音频标注 → 占位页）、`profile`（个人主页）、`profile/permissions`（权限总览）、`data/import`（CSV 切分计划）；`beforeEach` 首次需要时 `loadSession()`，未登录访问 `/app*` → `/login?redirect=...`，已登录访问 `/login` → 安全 redirect 或 `/app`；`afterEach` 更新标题
 - `src/authRedirect.ts`：`DEFAULT_AUTH_LANDING = '/app'`，`resolveAuthRedirect()` 只允许 `/app` 及子路径/查询/锚点，过滤外链、`//`、`/outside` 等开放跳转
-- `src/appSections.ts`：三个栏目（了解项目 / 姿态标注 / 音频标注）的唯一展示配置——标题、说明、路由、宠物插画变体、是否“即将开放”；顶栏与首页卡片共用
+- `src/appSections.ts`：三个栏目（了解项目 / 姿态标注 / 音频标注）的唯一展示配置——标题、说明、路由、宠物插画变体、是否“即将开放”；姿态已开放实验切片预览（`upcoming:false`），音频仍为即将开放；顶栏与首页卡片共用
 - `src/profilePermissions.ts`：个人主页/权限总览共用的四项权限展示配置（标题、说明）；只读，不修改权限位；`canImportSplit` 说明指向超管导入页
 - `src/videoImport.ts`：离线导入任务类型（`queued|processing|completed|failed`、进度等）与表单常量（秒数 1–10、默认 5、默认输出示例）
+- `src/splitPlan.ts`：CSV 切分计划前端类型（状态、计划文档、窗口、视频、剔除项、结果）；与 `/api/split-plans` 对齐，不包含切窗逻辑
+- `src/poseClips.ts`：姿态预览接口 DTO（`PoseClipGroup` / `PoseClipItem` / `PoseClipsResponse`）与体型中文名辅助；与 `/api/pose/clips` 对齐，不持久化
 - `src/profileActivity.ts`：个人主页月度标注活动数据类型（`ProfileActivity` / `ProfileActivityDay`），与 `GET /api/auth/me/activity` 返回对齐
 - `src/landingIntro.ts`：开场三幕纯时间轴——1.0s 两步走（两段 ease-in-out + 40ms 停顿）、8.2×→4.7×→1× 缩放（小桌面近景按 82% 视口宽自适应）、斜向弧线、黑边/HUD/文字/摄影师进度与缓动；仅做数值计算与同文档“已播放”标记，不访问 DOM
 - `src/components/LandingIntroOverlay.vue`：开场取景器遮罩——重黑边近黑墨绿机身、REC/时间码/4K·24FPS/电量/CAM 01/AF-C/EXIF HUD、对焦角标、圆形虚线对焦环、颗粒与玻璃反光；点击遮罩发出 skip
@@ -27,12 +29,13 @@
 - `src/components/PetMascot.vue`：本地原创内联 SVG 宠物插画（`paw` / `dog` / `cat` 三个变体），用于欢迎区、三张选择卡片与占位页；不引外链图库
 - `src/components/ProfileActivityChart.vue`：通用月度标注活动折线图（纯 props）——SVG 折线/面积、每日刻度、今天金点、月累计/活跃天数摘要；无数据时仍画 0 基线并提示；供个人主页默认「账号概览」面板使用
 - `src/components/README.md`：组件目录说明与约定
-- `src/views/AppHomeView.vue`：内部首页（`/app`）——欢迎当前用户、宠物插画、“选择一个栏目”与三张选择卡片（了解项目 / 姿态标注 / 音频标注）；姿态、音频卡显示“即将开放”小标签但可点击进入占位页；无统计数字/假数据
-- `src/views/AppAboutView.vue`：了解项目页（`/app/about`）——复用可靠品牌定位，说明三个栏目与当前建设阶段；不展开旧 PRD 未落地的多人/审核/计件口径
-- `src/views/AppAnnotationView.vue`：姿态/音频标注占位页（`/app/pose`、`/app/audio`，由路由 `props.kind` 区分）——“即将开放”说明、宠物插画、返回内部首页；`!canLabel` 账号（如 admin）显示暂无标注权限提示；没有假开始/上传按钮
+- `src/views/AppHomeView.vue`：内部首页（`/app`）——欢迎当前用户、宠物插画、“选择一个栏目”与三张选择卡片（了解项目 / 姿态标注 / 音频标注）；姿态卡不再显示“即将开放”，音频卡仍显示；无统计数字/假数据
+- `src/views/AppAboutView.vue`：了解项目页（`/app/about`）——复用可靠品牌定位，说明三个栏目与当前建设阶段（姿态已上线实验切片预览、正式标注待 CSV 切分流程后接入）；不展开旧 PRD 未落地的多人/审核/计件口径
+- `src/views/AppPoseView.vue`：**姿态视频预览页（`/app/pose`，2026-12-27；2026-12-28 适配 materialized）**——进入读取 `/api/pose/clips`（只列 `materialized=true` 实体切片）；切分方案选择器；原生 `<video controls muted loop playsinline autoplay>` 自动静音循环播放；上一段/下一段；加载/无数据/错误与重试；空状态说明 CSV 文本切分阶段不生成实体切片；无角色分支、无标签/提交控件、无假数据
+- `src/views/AppAnnotationView.vue`：**音频标注占位页**（当前仅 `/app/audio` 使用；姿态路由已改用 `AppPoseView`）——“即将开放”说明、宠物插画、`!canLabel` 提示与返回内部首页；不实现播放/标注；没有假开始/上传按钮
 - `src/views/AppProfileView.vue`：个人主页（`/app/profile`）——大号首字头像、显示名/角色、`username` 与 `userId`（不显示任何密码行）；下方为左侧「账号设置」侧栏 + 右侧面板：默认「账号概览」显示本月每日标注活动折线图（读取 `/api/auth/me/activity`，含加载/错误重试/无数据态），侧栏可切换修改密码、我的权限（链接到权限总览）、隐私政策、退出登录（二级确认弹窗）、注销账号（二级确认面板；删除本人结果/计数/账号，`data` 保留）；各设置面板点击后才渲染
 - `src/views/AppPermissionsView.vue`：权限总览（`/app/profile/permissions`）——显示当前角色与四项权限的允许/不允许和说明；`can_import_split=true` 的「数据导入与切分」卡片是 RouterLink 到 `/app/data/import`，其余卡片只读；权限卡片悬停上浮/阴影/渐变光晕/状态微动效（`prefers-reduced-motion` 下关闭）
-- `src/views/AppDataImportView.vue`：离线视频导入与切分页（`/app/data/import`，仅 `canImportSplit` 显示表单）——选择 `.mp4`、填写服务器本机输出文件夹、秒数 1–10、小/大体型；FormData 上传后短轮询任务进度（`processed/total` 或“分析视频”）；成功只显示段数/`data_video` 写入行数/输出目录/任务号，失败显示原因并可重选；**同源同秒数同体型重复时后端 409，页面弹出「该视频已经切分过」模态框**（显示原视频与已有秒数/体型；可关闭或「重新选择视频」）；**不渲染视频播放器、缩略图或切片列表**；无权限角色显示无权限提示；刷新只恢复同一 API 进程里 queued/processing 的进行中任务，已完成的历史任务不阻挡新上传；“开始切分”仅在上传中禁用，未选文件点击会提示先选择 MP4
+- `src/views/AppDataImportView.vue`：**CSV 切分计划页（`/app/data/import`，2026-12-28）**——仅 `canImportSplit` 可用；表单上传 CSV、填视频文件夹/输出文件夹、选 small/large（窗口固定 2 秒）；扫描完成后同页显示解析口径、视频清单、剔除统计/警告、保留窗口分页表；有警告需勾选确认；确认后页面显示 txt/`data_pose`/`data_video` 数量与输出目录；取消待审返回表单；刷新页面从服务端恢复当前待审/执行/最近结果；不渲染播放器/切片；不写文件/数据库；无权限显示提示
 - `src/views/LoginView.vue`：开发登录（`/login`）——沿用品牌绿/米色视觉，账号/密码、密码显示切换、记住账号（localStorage 只存账号）、忘记密码提示、空值校验、真实调用后端登录与错误提示；成功后清空密码并跳转安全目标或 `/app`，不再有同页“登录成功”身份卡；已登录访问由守卫直接带入 `/app`；接收改密/注销后的提示 query（`reason=password-changed|account-deleted`）
 - `src/views/LandingView.vue`：公开宠派智能科技品牌首屏（`/`）——保留原视觉、原创小狗/摄影师 SVG、星点粒子与暂停；2026-12-23 新增开场三幕动效：实测狗静止位置后以 CSS 变量/rAF 驱动同一场景连续缩放与位移、狗本地两步步态、黑边取景框、hero/顶栏/底部提示平稳升起、摄影师淡入、首尾交接与跳过/降级；顶部登录小按钮跳 `/login`（已登录时经守卫进 `/app`）；不接业务接口
 - `src/views/HomeView.vue`：原 Element Plus 脚手架首页（现挂 `/scaffold`，保持旧内容，不在内部导航中）；后端连通性、6 个旧冻结参数与旧步骤说明
@@ -81,28 +84,32 @@ pnpm --filter @nine-axis-label/web build
 - 首屏（宠派品牌页，公开）：http://127.0.0.1:5173/
 - 登录页（公开；已登录自动进 `/app`）：http://127.0.0.1:5173/login
 - 内部首页（需登录）：http://127.0.0.1:5173/app
-- 内部栏目：`/app/about`（了解项目）、`/app/pose`（姿态标注·即将开放）、`/app/audio`（音频标注·即将开放）
+- 内部栏目：`/app/about`（了解项目）、`/app/pose`（姿态标注·实验切片视频预览）、`/app/audio`（音频标注·即将开放）
 - 个人主页（需登录）：`/app/profile`；权限总览：`/app/profile/permissions`
-- 超管离线导入与切分（需登录且 `canImportSplit`）：`/app/data/import`
+- 超管 CSV 切分计划（需登录且 `canImportSplit`）：`/app/data/import`
 - 原脚手架首页（旧调试页）：http://127.0.0.1:5173/scaffold
 
 验证记录（2026-12-23）：`pnpm --filter @nine-axis-label/web typecheck`、`build` 通过（仅既有 >500 kB chunk 提示）；无头 Edge CDP **39 项开场检查通过**（1600×900 正常播放约 5.1s 结束、减少动效、点击/Esc 跳过不穿透、SPA 返回不重播/硬刷新重播、390×844 与 768×1024 竖屏跳过、中途 resize 收尾、结束后暂停/指针/登录恢复、无页面异常）；另抽帧核验 1440×900、1600×900、1920×1080 的 0/0.73/1.0/1.9/2.6/3.9/4.4/4.8/5.1s 关键帧，以及 1024×768（自适应近景、取景框完整）与 768×1024（跳过开场）；截图与 `e2e-report.json` 存仓库外 `D:\nine-axis-label-data\frontend-landing-intro-20261223`。2026-12-22 的内部首页 81 项 E2E 记录保留在 `frontend-app-home-20261222`。
 
 个人主页验证记录（2026-12-23）：无头 Edge CDP **29 项检查通过**——顶栏退出登录按钮移除且头像链接到个人主页、账号信息/大头像/不显示密码哈希/无密码行、默认概览为月度标注折线图（含累计/活跃天数摘要）且不加载设置面板、点击侧栏登录退出先弹二级确认并可取消、点侧栏后才出现改密表单与权限总览、超管四项权限总览展示与权限卡片 hover 上浮/阴影/光晕动效、个人主页侧栏确认退出、临时标注员改密（错当前密码提示、成功后提示、旧密码失效、新密码可登录）与注销（二次确认、账号已注销提示、已注销账号不能登录）、390×844 个人主页与权限总览无横向溢出；无未捕获异常。另用临时账号真实 `annotation_result` 夹具核验折线图：本月累计 48、活跃 9/23 天、图线按日起伏并有今天金点（截图 `profile-chart-data-1440.png`，夹具已清理）。截图（含 `permissions-hover-1440.png`）与 `e2e-report.json` 存仓库外 `D:\nine-axis-label-data\frontend-profile-20261223`。导入入口可点击后另有 17 项 E2E 见下。
 
-离线导入验证记录（2026-12-24）：无头 Edge CDP **24 项检查通过**——超管权限总览仅「数据导入与切分」卡片为可点击链接且文案为“进入导入与切分”、其余权限卡片只读；点击进入 `/app/data/import`，表单有 MP4/输出文件夹/秒数/体型且没有视频播放器或切片渲染区域；**未选文件时「开始切分」按钮可点击且无等待光标，点击给出“请先选择一个 .mp4 视频文件”**；填入临时 2.3 秒 MP4、1 秒/段、大体型、临时输出目录 → 上传显示进度 → 完成面板“已生成 3 段视频”；`data_video` 3 行字段/秒数 0→1→2→2.3/文件存在/`large_` 前缀与 `file://` URL 校验通过；点“再切一个视频”回表单后重新选同一文件、同参数、换输出目录再上传 → 弹出「该视频已经切分过」并显示 1 秒/大体型/原文件名；`data_video` 测试行数不增、没有创建新的输出目录；点“重新选择视频”后弹窗关闭且文件被清空；普通管理员权限总览无入口、直接访问导入页只看到无权限提示；无未捕获异常。截图与 `e2e-video-import-report.json` 存仓库外 `D:\nine-axis-label-data\frontend-video-import-20261223`（含 `import-duplicate-dialog-1440.png`、`import-form-1440.png`、`import-no-file-error-1440.png`、`import-progress-1440.png`、`import-completed-1440.png`、`import-no-permission-admin-1440.png`、`permissions-superadmin-import-link-1440.png`）。**测试只用临时生成的小视频与临时目录，随后清理了 data_video 行和文件；未用用户的 177 秒视频。** 用户本人已用页面试切 177 秒视频，得到 36 行 `data_video`（5 秒/段、小体型、输出 `D:\nine-axis-label-data\media\slice`）；该 36 行后按用户 2026-12-24 10:32 的要求清空（现 0 行、序列重置为 1），旧本地 36 个切片文件仍保留未删。
+离线导入验证记录（2026-12-24，历史）：无头 Edge CDP **24 项检查通过**——旧单 MP4 上传页面的进度、`data_video` 写入与重复弹窗；该页面已在 2026-12-28 被 CSV 切分计划页替换，记录与截图保留在 `D:\nine-axis-label-data\frontend-video-import-20261223`。
+
+CSV 切分计划验证记录（2026-12-28）：用真实第二张模拟表与临时 30 秒合成视频，**API 全流程测试 4 项 + 浏览器 CDP 检查 15 项 + 表单上传/取消检查 9 项全部通过**——登录后恢复待审计划、显示 15 个窗口与解析口径、点击确认后页面显示完成且 data_pose/data_video 各写入 15 行、输出目录只有 `labels_txt`/15 个 txt；表单上传真实 CSV 能进入新计划待审，取消后返回表单；无页面异常/console.error。截图与报告存 `D:\nine-axis-label-data\split-test-20261228`（`split-plan-review-1440.png`、`split-plan-completed-1440.png`、`split-plan-form-1440.png`、`split-plan-form-upload-review-1440.png` 等），测试写入的数据、计划目录和输出目录已清理，服务保持运行。第一张桌面模拟表在原路径已不存在，第一格式由自动化测试生成的同类 CSV 覆盖。
+
+姿态预览验证记录（2026-12-27）：`pnpm --filter @nine-axis-label/web typecheck`、根 `pnpm build` 通过（仅既有大 chunk 提示）；无头 Edge 三账号 E2E **72 项通过**——annotator / admin / super_admin 分别真实登录→点击顶栏「姿态标注」→选择器含 2 秒/小体型 89 段、3 秒/大体型 60 段、5 秒/小体型 36 段且默认 2 秒/小体型→37 号片段实际播放（`readyState=4`、`currentTime` 前进、原生 controls/muted/loop/autoplay）→下一段 38 号→切 5 秒组首段 1 号、3 秒组首段 126 号→切回 2 秒→移动端 390×844 无横向溢出；13 个媒体请求全部 206（`Range: bytes=0-`）；无 `file://`、无未捕获异常/console.error、无姿态接口 4xx/5xx；页面不出现“即将开放/无标注权限”占位。截图与报告：`D:\nine-axis-label-data\pose-preview-20261227\pose-preview-e2e-report.json`（6 张截图同目录，仓库外）。**本次未改 `data`/`data_video` schema，`data` 仍 0 行、`data_video` 185 行与文件未动；E2E 临时行已清理，序列重置回 185。**
 
 ## 入口文档
 
 1. [PRD v2.7 §3.2 在线操作需求](../../docs/PRD/PRD_视频标注管理系统_核心功能模块方案_v2.7.md)（旧业务基线；当前五表口径见 ADR-0008）
-2. [ADR-0008 首期五表最小核心模型](../../docs/adr/ADR-0008-首期五表最小核心模型.md)、[交接文档](../../docs/交接文档.md)
+2. [ADR-0008 首期五表最小核心模型](../../docs/adr/ADR-0008-首期五表最小核心模型.md)、[ADR-0014 姿态标注实验切片预览与多切分方案](../../docs/adr/ADR-0014-姿态标注实验切片预览与多切分方案.md)、[交接文档](../../docs/交接文档.md)
 3. [AGENTS.md](../../AGENTS.md)、[任务流](../../docs/tasks.md)
 4. [模块注释规范](../../docs/guides/模块注释规范.md)
 
 ## 约束
 
-- 只放前端 TS/Vue 代码与配置；后端逻辑不进本目录；姿态/音频实际业务待后续确认与后端能力落地
+- 只放前端 TS/Vue 代码与配置；后端逻辑不进本目录；姿态当前只做实验切片只读预览，正式标注待 CSV→切分→data 流程；音频仍为占位
 - 新增源码模块必须写顶部模块注释（Vue 用 HTML 注释）；新增文件夹须有 README
-- 内部页访问控制由前端路由守卫负责，真正的业务权限仍须由后端接口校验；本轮不按角色分拆首页，admin 仅显示无标注权限提示
+- 内部页访问控制由前端路由守卫负责，真正的业务权限仍须由后端接口校验；姿态预览对三种 active 登录角色统一开放（不按 `canLabel` 分叉），后续正式标注/分配再按权限层设计
 - 公共首屏视觉以用户 2026-12-23 确认的三幕样图与细节为准；登录页既有视觉不随意重做；`/scaffold` 保留但不作为当前业务入口
 - **Git 指令由用户操控**，AI 不运行 git 命令（AGENTS §3 第 7 条）

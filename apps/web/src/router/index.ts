@@ -1,6 +1,6 @@
 /**
  * 模块：前端路由与登录态守卫（T02 + T04 + T05 内部首页 + 个人主页第一版）
- * 职责：定义公开 `/`、`/login`、`/scaffold` 与登录后 `/app` 内部壳、三栏目、个人主页、权限总览与离线导入页子路由；首次需要时恢复会话、拦截未登录内部访问、已登录访问登录页时按安全 redirect 跳转。
+ * 职责：定义公开 `/`、`/login`、`/scaffold` 与登录后 `/app` 内部壳、三栏目（姿态标注为真实视频预览页）、个人主页、权限总览与离线导入页子路由；首次需要时恢复会话、拦截未登录内部访问、已登录访问登录页时按安全 redirect 跳转。
  * 边界：守卫只做前端页面访问控制和站内 redirect 过滤；不替代后端鉴权，不按角色拆分页面，也不包含超管建号页；业务数据仍由 API 校验。
  * 关联：stores/auth.ts、authRedirect.ts、appSections.ts、components/AppShell.vue；开发登录（2026-12-22）、个人主页第一版（2026-12-23）。
  */
@@ -12,6 +12,7 @@ import AppAboutView from '../views/AppAboutView.vue'
 import AppAnnotationView from '../views/AppAnnotationView.vue'
 import AppDataImportView from '../views/AppDataImportView.vue'
 import AppHomeView from '../views/AppHomeView.vue'
+import AppPoseView from '../views/AppPoseView.vue'
 import AppPermissionsView from '../views/AppPermissionsView.vue'
 import AppProfileView from '../views/AppProfileView.vue'
 import HomeView from '../views/HomeView.vue'
@@ -63,8 +64,7 @@ const router = createRouter({
         {
           path: 'pose',
           name: 'app-pose',
-          component: AppAnnotationView,
-          props: { kind: 'pose' },
+          component: AppPoseView,
           meta: { title: '姿态标注 · 宠派智能科技' },
         },
         {
@@ -90,7 +90,7 @@ const router = createRouter({
           path: 'data/import',
           name: 'app-data-import',
           component: AppDataImportView,
-          meta: { title: '导入视频与切分 · 宠派智能科技' },
+          meta: { title: 'CSV 切分计划 · 宠派智能科技' },
         },
       ],
     },

@@ -33,6 +33,6 @@ export const PROFILE_PERMISSIONS: readonly PermissionInfo[] = [
   {
     key: 'canImportSplit',
     title: '数据导入与切分',
-    description: '上传 MP4 并按 1–10 秒切分；仅超管可用的离线视频导入与切分入口。',
+    description: '上传 CSV + 视频文件夹生成 2 秒切分计划，确认后输出 txt 并写入 data_pose / data_video；仅超管可用。',
   },
 ]

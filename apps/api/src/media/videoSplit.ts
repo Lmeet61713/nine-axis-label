@@ -399,26 +399,31 @@ export async function splitVideoFile(options: VideoSplitOptions): Promise<VideoS
         })),
       })
     })
-
-    await rm(stagingDir, { recursive: true, force: true })
-    return {
-      inputFile,
-      sourceFilename,
-      outputDir,
-      operator: { userId: operator.userId, username: operator.username },
-      sourceHash,
-      shortHash,
-      timestamp: timestampInfo.timestamp,
-      timestampSource: timestampInfo.source,
-      seconds: options.seconds,
-      petSize: options.petSize,
-      durationSeconds,
-      totalClips: clips.length,
-      clips,
-    }
   } catch (error) {
+    // 只有“事务尚未提交”的失败才能回删已移动成品；提交成功后的清理放在 try 外，避免误删已入库文件。
     for (const moved of movedFiles) await rm(moved, { force: true }).catch(() => undefined)
     await rm(stagingDir, { recursive: true, force: true }).catch(() => undefined)
     throw error
+  }
+
+  // 数据库已提交：staging 清理失败只记录，绝不回删正式目录成品（否则会留下有 data_video 行、无文件的悬挂记录）。
+  await rm(stagingDir, { recursive: true, force: true }).catch((error: unknown) => {
+    console.warn(`[videoSplit] 临时目录清理失败（切片与 data_video 已提交，成品保留）：${stagingDir}`, error)
+  })
+
+  return {
+    inputFile,
+    sourceFilename,
+    outputDir,
+    operator: { userId: operator.userId, username: operator.username },
+    sourceHash,
+    shortHash,
+    timestamp: timestampInfo.timestamp,
+    timestampSource: timestampInfo.source,
+    seconds: options.seconds,
+    petSize: options.petSize,
+    durationSeconds,
+    totalClips: clips.length,
+    clips,
   }
 }

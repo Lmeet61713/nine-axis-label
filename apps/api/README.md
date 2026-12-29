@@ -1,8 +1,8 @@
 # api
-> 状态：**五表最小核心 schema 已落地（2026-12-22）**；旧 6 张账号表已删除；**开发登录已接入**（三个过渡账号 + 签名 Cookie + 超管建号接口）；**个人主页第一版账户接口已接入**（当前用户修改密码、开发期注销账号、本月每日标注活动统计）；**离线视频网页导入/切分 API + data_video 切片表已接入（2026-12-23）**；**切片已改为 FastAPI GPU（NVDEC+NVENC）服务，GPU_ID 环境变量（2026-12-24）**；数据导入后的标注等业务接口尚未开始
+> 状态：**2026-12-28：CSV 切分计划 API 已接入并跑通（ADR-0015）**：`data` 更名 `data_pose`，新增 `data_pose.video_id` 与 `data_video.materialized`；`POST /api/split-plans` 上传 CSV + 视频/输出目录 → 异步扫描 2 秒窗计划 → 页面审阅 → 确认执行只输出 txt 并写两表。开发登录/个人主页/离线 MP4 切片/姿态实验切片预览保持可用；正式标注、分配接口与物理视频切片仍待后续。
 
 ## 目的
-Node + TypeScript 业务 API 服务：前端所有业务请求的唯一后端入口，负责鉴权、数据导入、标注、计数、管理等后续能力。当前提供脚手架接口、开发登录/会话、超管建号、个人主页账户接口与离线视频上传/切分接口，并已接通本机 PostgreSQL 16（Prisma 7）；数据库当前为五张最小核心表（`role` / `user` / `data` / `annotation_result` / `salary_counter`）+ 离线切片表 `data_video`。
+Node + TypeScript 业务 API 服务：前端所有业务请求的唯一后端入口，负责鉴权、数据导入、标注、计数、管理等后续能力。当前提供脚手架接口、开发登录/会话、超管建号、个人主页账户接口、CSV 切分计划接口、旧离线视频切片接口与**姿态实验切片预览/媒体接口**，并已接通本机 PostgreSQL 16（Prisma 7）；数据库当前为五张最小核心表（`role` / `user` / `data_pose` / `annotation_result` / `salary_counter`）+ 媒体/窗口引用表 `data_video`。
 
 ## 技术栈
 - **Fastify 5 + TypeScript + Zod**（不选 NestJS：学习负担重；不选 Express：TS/校验需更多胶水）
@@ -25,21 +25,27 @@ Node + TypeScript 业务 API 服务：前端所有业务请求的唯一后端入
 - `src/auth/session.ts`：HMAC-SHA256 签名的无状态 token；`nine_axis_session` HttpOnly + SameSite=Lax Cookie，7 天有效（不新增会话表）
 - `src/auth/seed-dev-accounts.ts` / `src/scripts/seed-dev-accounts.ts`：幂等写入开发过渡账号 `superadmin` / `admin` / `annotator`（角色取自 role 表），密码来自 `DEV_INITIAL_PASSWORD`（开发环境默认见 `.env.example`）
 - `src/routes/video-imports.ts`：`POST /api/video-imports`（multipart：`file`、`outputDir`、`segmentSeconds`、`petSize`；仅 `can_import_split` 可用，未登录 401、其他角色 403、参数错误 400、忙碌 409）→ 上传后先算 SHA-256 并按源哈希+体型+秒数查重，同参数重复返回 **409 `VIDEO_ALREADY_SPLIT`**（不建任务/不建目录/不切文件/不写库），否则 202 返回内存任务；`GET /api/video-imports/current`、`GET /api/video-imports/:jobId` 供页面轮询；上传源文件暂存系统临时目录，任务结束清理
+- `src/routes/split-plans.ts` + `src/split/`（2026-12-28，ADR-0015）：`POST /api/split-plans`（multipart：`file`、`videoDir`、`outputDir`、`petSize`；仅 `can_import_split`）→ 202 异步扫描；`GET /api/split-plans/current`、`GET /api/split-plans/:planId`、`GET .../windows?page=&pageSize=` 审阅；`POST .../confirm`（`planHash`、`acknowledgedWarnings`）执行；`POST .../cancel` 取消待审。计划/状态/窗口/源快照存 `D:\nine-axis-label-data\split-plans\<planId>\`，不新建数据库计划表。CSV 驱动固定 2 秒窗（120 槽、≥100 有效行、窗口内存现行全部有效、缺失不移位）；确认后只写用户输出目录 `labels_txt/win_*.txt` 并事务写 `data_pose`+`data_video`（`materialized=false`）；无实体视频，不调用 GPU。
 - `src/media/videoSplit.ts`：离线视频切分编排层（`splitVideoFile`）——校验操作者 `can_import_split`，ffprobe 读时长，SHA-256 前 12 位作为哈希，从源文件名提取 14 位年月日时分秒作为时间戳（没有则回退文件修改时间），按 1–10 秒逐段**调用 `services/inference` FastAPI GPU 切片服务**（NVDEC `cuda` 解码 + `h264_nvenc -gpu GPU_ID` 编码；Node fetch，单段超时 315s，无 CPU 回退），每段成功回调进度；先写临时目录，成功后移入用户选择的 `outputDir` 并事务写 **`data_video`**；`raw_video`=原文件名，`start_seconds`/`end_seconds`=源视频起止秒数（正常段结束=下段开始，尾段=实际时长），`file_path`=切片绝对路径，`url` 默认 `file://`（可 `--url-prefix`），`pet_size`，`segment_seconds`；**去重键 = 源文件哈希前12位 + `pet_size` + `segment_seconds`（不新增 `source_hash` 字段，哈希从 `file_path` 文件名的 `{petSize}_{hash12}_` 段读取）**；`sourceHash` 可由上传接口传入避免重复读取；同参数重复、目标文件已存在或 `data_video.file_path` 已记录则拒绝；GPU 服务不可用/失败 → `GPU_SPLIT_UNAVAILABLE`/`GPU_SPLIT_FAILED`
 - `src/media/videoImportJobs.ts`：进程内上传任务队列（queued/processing/completed/failed、processed/total、error、`errorCode` 内存态）；同一时间一个活动任务、串行执行、不落库；API 重启会丢失未完成任务状态（`data_video` 已写入的保留）
+- `src/media/poseGroups.ts` / `media/byteRange.ts` / `routes/pose-clips.ts`（2026-12-27；2026-12-28 增加 materialized 过滤）：姿态实验切片预览。`GET /api/pose/clips` 仅按 `data_video.materialized=true` 的 `(segment_seconds, pet_size)` 实时分组，可选成对参数；`GET /api/pose/clips/:videoId/video` 仅对实体切片返回 200/206/416 + HEAD，非实体行返回 409 `VIDEO_NOT_MATERIALIZED`。两个接口仅 `requireSessionUser`（active 三角色一致，不检查 `canLabel`）；不返回绝对路径、不使用 `data_video.url` 的 `file://`；不写标注结果。**该接口是实验切片只读预览，不是正式任务分配接口**。
 - `src/scripts/import-video.ts`：离线切分 CLI（`pnpm --filter @nine-axis-label/api video:split -- ...`）保留为开发辅助，同样写 `data_video`；正式操作入口为 `/app/profile/permissions → /app/data/import` 超管网页
 - `src/media/README.md`：离线视频切分/任务队列模块说明与边界
-- `prisma/schema.prisma`：**五表最小核心模型 + `DataVideo`**：`Role`（角色+权限合并）、`User`、`Data`、`AnnotationResult`、`SalaryCounter`、`DataVideo` + `UserStatus`（`active` / `disabled`）
-- `prisma/migrations/20261222051833_core_minimal_5_tables/`：新基线 migration（自定义 CHECK、`lower(username)` 唯一、角色种子 3 行）+ 人工 `down.sql`；`20261223082000_add_data_video/`：新增 `data_video`（自增主键、CHECK `pet_size`/`segment_seconds`/起止时间等）+ `down.sql`
-- `test/core-schema.test.ts`：五表约束与事务行为测试（9 项）
+- `prisma/schema.prisma`：**五表最小核心模型 + `DataVideo`**：`Role`、`User`、`DataPose`（`data_pose`，原 `Data`）、`AnnotationResult`、`SalaryCounter`、`DataVideo` + `UserStatus`；`data_pose.video_id` 唯一外键，`data_video.materialized` 默认 true。
+- `prisma/migrations/20261222051833_core_minimal_5_tables/`：新基线 migration + `down.sql`；`20261223082000_add_data_video/`：新增 `data_video` + `down.sql`；`20261228154500_rename_data_pose_add_video_link/`：`data`→`data_pose`、新增 `video_id` 与 `materialized` + `down.sql`
+- `test/core-schema.test.ts`：五表（含改名后的 `data_pose`）约束与事务行为测试（9 项）
 - `test/health.test.ts`：`/api/health`（真实 DB `SELECT 1`）、`/api/meta`（旧三角色）、未知路由 404（3 项）
 - `test/auth.test.ts`：scrypt 哈希、三个 seed 账号、登录/错误密码/me/篡改 Cookie/退出清除 Cookie、未登录与标注员越权建号 401/403、超管建号、重名 409、入参校验（9 项）
 - `test/profile-auth.test.ts`：修改密码（未登录 401、当前密码错误/非法参数/新旧相同 400、成功后旧密码失效、新密码可登录、当前 Cookie 被清除）与注销账号（未登录 401、事务删除本人 user/annotation_result/salary_counter、保留 data、其他用户记录不受影响、旧 Cookie 访问 /me 返回 401）（3 项）
 - `test/profile-activity.test.ts`：未登录 401；返回当月截至今天逐日（含 0）、按天计数、累计/活跃天数；排除他人与上月结果（2 项）
 - `test/video-split.test.ts`：源文件名时间戳/回退/命名；非超管操作者拒绝；真实 ffmpeg 生成小视频按 1 秒切分（文件落盘、命名递增、data 行、时长校验）；重复切分拒绝（3 项）
-- `test/data-video.test.ts`：`data_video` 恰好八列、`video_id` 自增、非法体型/窗口秒数/起止时间 CHECK 拒绝（2 项）
+- `test/data-video.test.ts`：`data_video` 恰好九列（含 `materialized`）、`video_id` 自增、非法体型/窗口秒数/起止时间 CHECK 拒绝（2 项）
 - `test/video-imports.test.ts`：未登录 401、admin/annotator 403、缺文件/非法参数 400；超管 multipart 202 → 轮询 completed 并验证 `data_video` 八字段/文件/秒数；坏视频进入 failed；当前任务恢复；**同源同参数换目录再次上传 409 `VIDEO_ALREADY_SPLIT` 且不建目录/不增行；同源改 2 秒/大体型允许并成功**（2 项）
-- 依赖：`@fastify/multipart@10.1.10`（上传）
+- `test/byte-range.test.ts`：单段 `Range` 纯函数（5 项：无头、`start-end`/`start-`/`-suffix`、截断、非法/多段、空文件）
+- `test/pose-groups.test.ts`：`(秒数, 体型)` 分组 key/排序/默认方案/成对参数校验（3 项）
+- `test/pose-clips.test.ts`：未登录 401、三角色读列表/媒体、分组与默认、参数错误/未知组、全文与 Range 206/416、HEAD、未知 videoId/缺失文件/非法 ID、不泄露路径、`materialized=false` 过滤（10 项）
+- `test/split-core.test.ts`（6 项）与 `test/split-plans.test.ts`（4 项）：CSV 解析/严格校验、2 秒窗规则、缺行不移位、121 行窗口、无效行整窗剔除、警告确认、扫描→审阅→确认→txt/data_pose/data_video 全流程及重复执行拒绝
+- 依赖：`@fastify/multipart@10.1.10`（上传）、`csv-parse`（标准 CSV 解析）
 - 外部服务：`services/inference` FastAPI GPU 切片服务（`http://127.0.0.1:8001`，可用 `GPU_SPLIT_URL` 改；`GPU_ID` 在 `services/inference/.env` 设置，默认 0）；详见 [services/inference/README.md](../../services/inference/README.md)
 - `prisma7.config.ts`：Prisma CLI 配置，从 `.env` 读取 `DATABASE_URL`
 - `.env.example`：`PORT`、`WEB_ORIGIN`、`DATABASE_URL`、`AUTH_SECRET`、`DEV_INITIAL_PASSWORD` 示例；本地 `.env` 不入库（`AUTH_SECRET` 已写入本机 `.env` 随机值，不回显）
@@ -61,7 +67,7 @@ Node + TypeScript 业务 API 服务：前端所有业务请求的唯一后端入
 pnpm --filter @nine-axis-label/api dev       # http://127.0.0.1:3000
 pnpm dev:inference                           # FastAPI GPU 切片服务 http://127.0.0.1:8001（根 pnpm dev 会一并启动；dev:gpu-split 为兼容别名）
 pnpm --filter @nine-axis-label/api seed:dev  # 写入/重置三个开发过渡账号（开发初始密码见 DEV_INITIAL_PASSWORD）
-pnpm --filter @nine-axis-label/api test      # 需 PG 与 FastAPI GPU 服务运行；当前 33 tests（health 3 + core-schema 9 + auth 9 + profile-auth 3 + profile-activity 2 + video-split 3 + data-video 2 + video-imports 2）
+pnpm --filter @nine-axis-label/api test      # 需 PG 与 FastAPI GPU 服务运行（旧单 MP4 测试用）；当前 61 tests
 pnpm --filter @nine-axis-label/api typecheck # 含 prisma generate
 pnpm --filter @nine-axis-label/api build
 pnpm --filter @nine-axis-label/api run prisma:validate
@@ -74,7 +80,7 @@ pnpm --filter @nine-axis-label/api video:split -- --file "D:\path\DJI_2026120113
 
 ## 数据库进度（2026-12-22 重置后）
 
-- **当前 5 张核心表 + `data_video`**：`role`、`user`、`data`、`annotation_result`、`salary_counter`、`data_video`；`role` 为 3 行系统角色种子，`user` 为 3 个开发过渡账号（`superadmin` / `admin` / `annotator`，`password_hash` 为 scrypt 哈希）；`data_video` 字段为 `video_id` 自增、`raw_video`、`start_seconds`、`end_seconds`、`file_path`、`url`、`pet_size`、`segment_seconds`（无其它字段）。`data` 仍保留给后续标注素材。
+- **2026-12-28 最新**：`data` 已更名 `data_pose`；`data_pose` 为 `role`/`user`/`data_pose`/`annotation_result`/`salary_counter`/`data_video`。`data_pose` 字段含 `txt_id`/`source_table`/`start_ms`/`end_ms`/`video_url`/`video_id`/`created_at`；`data_video` 增加 `materialized`。旧 185 条测试切片与 `media\slices` 文件已清理，`media\slice` 36 个旧文件保留；当前 `data_pose` 0 行、`data_video` 0 行、序列下一值 1。CSV 切分计划全流程通过 API 4 项与核心 6 项测试。
 - **旧 6 张表已删除**：`auth_session`、`admin_permission`、`offboard_record`、`draft_archive`、`audit_log` 及旧结构 `user`；旧 schema/migration/测试备份在仓库外 `D:\nine-axis-label-data\backup-t03b1-20261222\`，不在仓库内。
 - **个人账户口径（2026-12-23）**：改密与注销只作用于当前登录用户。签名 Cookie 无状态，改密/注销清除的是浏览器当前 Cookie，其他设备的旧令牌在 7 天有效期内仍可用；如需全局失效，后续加会话版本或会话表。开发期注销为硬删除本人结果、计数和 `user` 行，不删除 `data`；不设“最后一位超管不可注销”保护，注销超管后可用 `seed:dev` 重建三个开发过渡账号。
 - **离线视频切分口径（2026-12-23）**：正式入口为超管在 `/app/profile/permissions` 点击「数据导入与切分」→ `/app/data/import` 上传 MP4、填写服务器本机 `outputDir`、秒数 1–10、体型 small/large；后端用 Cookie + `can_import_split` 校验；进程内任务进度轮询；成功后事务写 `data_video`，不再写 `data`。**不新增任务表**（`data_video` 只保留用户指定字段）；任务状态在 API 进程内存，重启丢失未完成任务。切片命名：`{small|large}_{hash12}_{源文件名14位时间戳}_{0001递增}.mp4`；正常段 `end_seconds = 下一段.start_seconds`，尾段结束为实际时长。暂不做切好的视频在页面播放/渲染；真实视频由用户本人在页面试切（测试只用临时小视频）。
@@ -82,7 +88,8 @@ pnpm --filter @nine-axis-label/api video:split -- --file "D:\path\DJI_2026120113
 - **GPU 切片口径（2026-12-24，ADR-0011；2026-12-25 ADR-0013 回退目录）**：`services/inference/main.py` FastAPI 提供 `GET /health` 与 `POST /api/split-clip`；GPU 编号 `GPU_ID` 环境变量（默认 0），NVDEC `-hwaccel cuda -hwaccel_device` + `h264_nvenc -gpu`；单进程 asyncio.Lock 串行，不引入 Redis；主 API 权限/去重/命名/事务写 `data_video` 保持；`GPU_SPLIT_URL` 默认 `http://127.0.0.1:8001`；根 `pnpm dev` 已包含 inference；与 TS 主链路 runtime/部署解耦的独立服务。当前是 Fastify 与 FastAPI 同机共享本地路径，远程算力服务器/共享存储/队列待后续。
 - **数据状态（2026-12-24 11:10 用户试切后）**：用户已用 `gugugaga.mp4` 完成三次切分（5 秒/小体型 36 行 video_id 1–36；2 秒/小体型 89 行 37–125；3 秒/大体型 60 行 126–185），**共 185 行**，输出在 `D:\nine-axis-label-data\media\slices`；2026-12-25 测试后已把 sequence setval 回当前最大 185（下一次新切分 186；测试临时行已删）。旧的 `D:\nine-axis-label-data\media\slice` 36 个旧文件仍在，与当前 185 行无关。`data` 仍 0 行。测试未动用户数据。
 - **ID 说明**：`video_id` 是 SERIAL。10:32 清空后第一次新切分从 1 开始；当前最大 185、sequence 185（下一新行 186）；不重编号现有主键。
-- **下一步**：按需求做切片列表/播放/标注流程；超管建号界面、短信、限流、会话表/全局吊销等按需再做。
+- **姿态预览口径（2026-12-27，ADR-0014）**：`/app/pose` 读取 `data_video` 的实验切片做只读预览（三身份均可看；默认 2 秒/小体型；2s/small 89、3s/large 60、5s/small 36 实时分组；不建 N 张表）；`data` 字段/数据与 185 条 `data_video` 不改、不物化实验切片进 `data`。Windows 开发用 Fastify Range；Linux 上线仍用 Range，由 Nginx `/media/` 直出。`videoSplit.ts` 另修复“DB 提交后 staging 清理失败误删成品”的 bug（不改变输出/字段）。无头 Edge 三账号 E2E 72 项通过，见 `D:\nine-axis-label-data\pose-preview-20261227\pose-preview-e2e-report.json`。
+- **下一步**：真实视频时间精度/时钟校准与正式素材验收；手动列映射/重新解析、其他窗口长度、执行中断自动对账；物理视频切片与正式姿态标注接入 `data_pose`/`data_video` 并校验 `segmentSeconds`。超管建号界面、短信、限流、会话表/全局吊销等按需再做。
 - 字段、权限矩阵与扩展路径见 [docs/数据模型对齐.md](../../docs/数据模型对齐.md)；迁移/回滚说明见 [prisma/README.md](prisma/README.md)。
 
 ## 入口文档

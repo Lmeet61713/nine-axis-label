@@ -15,6 +15,7 @@ let sequence = 0
 const suffix = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`
 const userIds: string[] = []
 const dataIds: string[] = []
+const videoIds: number[] = []
 
 function cookieOf(response: { headers: Record<string, unknown> }): string {
   const raw = response.headers['set-cookie']
@@ -39,13 +40,26 @@ async function createUser(label: string, password: string) {
 
 async function addAnnotation(userId: string, date: string, label: string) {
   sequence += 1
-  const data = await prisma.data.create({
+  const video = await prisma.dataVideo.create({
+    data: {
+      rawVideo: `activity_test_${sequence}_${suffix}.mp4`,
+      startSeconds: 0,
+      endSeconds: 2,
+      filePath: `test://profile-activity/${sequence}-${suffix}.mp4`,
+      url: `test://profile-activity/${sequence}-${suffix}.mp4`,
+      petSize: 'small',
+      segmentSeconds: 2,
+    },
+  })
+  videoIds.push(video.videoId)
+  const data = await prisma.dataPose.create({
     data: {
       txtId: `activity_test_data_${sequence}_${suffix}`.slice(0, 64),
       sourceTable: 'profile_activity_test',
       startMs: 0n,
       endMs: 2000n,
       videoUrl: `test://profile-activity/${sequence}`,
+      videoId: video.videoId,
     },
   })
   dataIds.push(data.txtId)
@@ -71,7 +85,8 @@ afterAll(async () => {
     await prisma.annotationResult.deleteMany({ where: { annotatorId: { in: userIds } } })
     await prisma.salaryCounter.deleteMany({ where: { userId: { in: userIds } } })
   }
-  if (dataIds.length > 0) await prisma.data.deleteMany({ where: { txtId: { in: dataIds } } })
+  if (dataIds.length > 0) await prisma.dataPose.deleteMany({ where: { txtId: { in: dataIds } } })
+  if (videoIds.length > 0) await prisma.dataVideo.deleteMany({ where: { videoId: { in: videoIds } } })
   if (userIds.length > 0) await prisma.user.deleteMany({ where: { userId: { in: userIds } } })
   await app.close()
   await disconnectDatabase()

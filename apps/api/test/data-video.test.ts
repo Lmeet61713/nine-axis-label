@@ -1,6 +1,6 @@
 /**
  * 模块：data_video 切片表约束测试（离线数据切分第一版 · 2026-12-23）
- * 职责：验证表字段恰好为约定八列、video_id 自增、体型/窗口秒数/起止秒数检查约束生效。
+ * 职责：验证表字段恰好为约定九列（新增 materialized）、video_id 自增、materialized 默认 true、体型/窗口秒数/起止秒数检查约束生效。
  * 边界：只写并清理本测试的临时行；不测切分/HTTP/前端。
  * 关联：prisma/schema.prisma、迁移 20261223082000_add_data_video、ADR-0009。
  */
@@ -16,7 +16,7 @@ afterAll(async () => {
 })
 
 describe('data_video 切片表', () => {
-  it('字段恰好为约定八列，video_id 自增', async () => {
+  it('字段恰好为约定九列（含 materialized），video_id 自增且 materialized 默认 true', async () => {
     const columns = await prisma.$queryRaw<Array<{ column_name: string }>>`
       SELECT column_name FROM information_schema.columns
       WHERE table_schema = 'public' AND table_name = 'data_video'
@@ -31,6 +31,7 @@ describe('data_video 切片表', () => {
       'url',
       'pet_size',
       'segment_seconds',
+      'materialized',
     ])
 
     const first = await prisma.dataVideo.create({
@@ -57,6 +58,7 @@ describe('data_video 切片表', () => {
     })
     expect(Number.isInteger(first.videoId)).toBe(true)
     expect(second.videoId).toBeGreaterThan(first.videoId)
+    expect(first.materialized).toBe(true)
   })
 
   it('非法体型、窗口秒数与起止时间被数据库 CHECK 拒绝', async () => {

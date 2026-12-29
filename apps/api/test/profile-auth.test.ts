@@ -1,6 +1,6 @@
 /**
  * 模块：个人主页账户接口测试（个人主页第一版）
- * 职责：覆盖修改密码、注销账号的鉴权、输入校验、Cookie 清除，以及硬删除本人结果/计数/账号并保留 data 与其他用户记录。
+ * 职责：覆盖修改密码、注销账号的鉴权、输入校验、Cookie 清除，以及硬删除本人结果/计数/账号并保留 data_pose 与其他用户记录。
  * 边界：使用真实 PostgreSQL 与临时账号/临时数据行，不删除开发账号；不测试全局会话吊销或管理员注销他人。
  * 关联：apps/api/src/routes/auth.ts、apps/api/src/auth/password.ts；个人主页第一版（2026-12-23）。
  */
@@ -14,6 +14,7 @@ let app: FastifyInstance
 const suffix = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`
 const userIds: string[] = []
 const dataIds: string[] = []
+const videoIds: number[] = []
 
 function cookieOf(response: { headers: Record<string, unknown> }): string {
   const raw = response.headers['set-cookie']
@@ -49,13 +50,26 @@ async function createTestUser(label: string, password: string) {
 async function createTestData(label: string) {
   const txtId = `profile_test_data_${label}_${suffix}`
   if (txtId.length > 64) throw new Error(`test data id too long: ${txtId}`)
-  const data = await prisma.data.create({
+  const video = await prisma.dataVideo.create({
+    data: {
+      rawVideo: `profile_auth_${label}_${suffix}.mp4`,
+      startSeconds: 0,
+      endSeconds: 2,
+      filePath: `test://profile-auth/${label}-${suffix}.mp4`,
+      url: `test://profile-auth/${label}-${suffix}.mp4`,
+      petSize: 'small',
+      segmentSeconds: 2,
+    },
+  })
+  videoIds.push(video.videoId)
+  const data = await prisma.dataPose.create({
     data: {
       txtId,
       sourceTable: 'profile_auth_test',
       startMs: 0n,
       endMs: 2000n,
       videoUrl: `test://profile-auth/${label}`,
+      videoId: video.videoId,
     },
   })
   dataIds.push(data.txtId)
@@ -73,7 +87,8 @@ afterAll(async () => {
     await prisma.annotationResult.deleteMany({ where: { annotatorId: { in: userIds } } })
     await prisma.salaryCounter.deleteMany({ where: { userId: { in: userIds } } })
   }
-  if (dataIds.length > 0) await prisma.data.deleteMany({ where: { txtId: { in: dataIds } } })
+  if (dataIds.length > 0) await prisma.dataPose.deleteMany({ where: { txtId: { in: dataIds } } })
+  if (videoIds.length > 0) await prisma.dataVideo.deleteMany({ where: { videoId: { in: videoIds } } })
   if (userIds.length > 0) await prisma.user.deleteMany({ where: { userId: { in: userIds } } })
   await app.close()
   await disconnectDatabase()
@@ -177,14 +192,14 @@ describe('个人主页账户操作', () => {
     expect(await prisma.salaryCounter.findUnique({ where: { userId: user.userId } })).toBeNull()
 
     // data 是公共待标/已标素材，不随用户删除；结果消失后该 data 回到未标注状态。
-    expect(await prisma.data.findUnique({ where: { txtId: dataMine.txtId } })).not.toBeNull()
+    expect(await prisma.dataPose.findUnique({ where: { txtId: dataMine.txtId } })).not.toBeNull()
     expect((await login(user.username, password)).statusCode).toBe(401)
 
     // 其他人的账号、标注结果、计数与 data 不受影响。
     expect(await prisma.user.findUnique({ where: { userId: control.userId } })).not.toBeNull()
     expect(await prisma.annotationResult.findUnique({ where: { dataId: dataControl.txtId } })).not.toBeNull()
     expect((await prisma.salaryCounter.findUnique({ where: { userId: control.userId } }))?.annotatedCount).toBe(1)
-    expect(await prisma.data.findUnique({ where: { txtId: dataControl.txtId } })).not.toBeNull()
+    expect(await prisma.dataPose.findUnique({ where: { txtId: dataControl.txtId } })).not.toBeNull()
 
     // 同一旧 Cookie 已找不到用户，再访问 /me 返回 401。
     const meAfterDelete = await app.inject({ method: 'GET', url: '/api/auth/me', headers: { cookie } })

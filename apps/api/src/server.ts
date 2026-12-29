@@ -7,11 +7,13 @@
 import { buildApp } from './app.ts'
 import { loadEnv } from './config/env.ts'
 import { disconnectDatabase } from './db/prisma.ts'
+import { markInterruptedPlansFailed } from './split/planRunner.ts'
 
 const env = loadEnv()
 const app = buildApp({ logger: true })
 
 try {
+  await markInterruptedPlansFailed()
   await app.listen({ port: env.PORT, host: '127.0.0.1' })
 } catch (error) {
   app.log.error(error)
