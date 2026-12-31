@@ -1,11 +1,11 @@
 # scripts
-> 状态：规划中（尚未实现，当前为空）
+> 状态：已有一个一次性脚本（`recut-pose-assets.mjs`）；其余规划中
 
 ## 目的
 离线运维与数据处理脚本集合：切分、导出、导入等一次性或周期性操作，与在线业务代码分离。
 
 ## 当前内容
-- （空，尚未创建任何脚本）
+- `recut-pose-assets.mjs`（2027-01-01）：清理 `data_pose`/`data_video` 中 11 条 split-test 残留行（仅 `annotation_result` 为 0 时），再以超管身份调用 `/api/split-plans` 对同一份 `qiqi_large_20261228123023.csv` + 视频切出 3/4/5 秒数据到 `runtime-data/media/pose-assets/{3s,4s,5s}`；不打印密码/Cookie，保留现有 89 条 2 秒数据。
 
 ## 规划内容
 - 离线切分脚本 —— 视频切段、生成分段元数据

@@ -27,6 +27,7 @@ model Role {
   canViewProgress      Boolean @default(false) @map("can_view_progress")
   canViewOthersResults Boolean @default(false) @map("can_view_others_results")
   canImportSplit       Boolean @default(false) @map("can_import_split")
+  visionData           Boolean @default(true) @map("vision_data")
 
   users User[]
 

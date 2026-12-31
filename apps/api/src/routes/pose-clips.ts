@@ -1,8 +1,8 @@
 /**
  * 模块：姿态标注实验切片预览路由（姿态标注预览 · 2026-12-27）
- * 职责：GET /api/pose/clips 按 data_video 的 (segmentSeconds, petSize) 分组返回窗口与播放地址；GET /api/pose/clips/:videoId/video 提供带 Range 的视频流；GET /api/pose/clips/:videoId/poster 返回实体切片首帧 JPG（posters/win_XXXXXX.jpg）；逻辑窗口先抽成独立 2 秒小片再下发；输出 pose trace 结构化日志。
- * 边界：只读 data_video 窗口（实体切片或 materialized=false 的逻辑窗口）；逻辑窗口由 media/poseSegment.ts 用 ffmpeg 抽片，严禁把源视频整段返回前端；poster 只读磁盘上已生成的首帧图、不现场生成；不写 data_pose/annotation_result，不改 schema；仅要求 active 登录态，三角色权限一致。
- * 关联：media/poseGroups.ts、media/byteRange.ts、media/posePoster.ts、web AppPoseView.vue；ADR-0014；data->data_video 与 CSV/切分流程留待后续阶段。
+ * 职责：GET /api/pose/clips 按 data_video 的 (segmentSeconds, petSize) 分组返回窗口与播放地址，并附带姿态标签清单与每段标注状态（本人可见；canViewOthersResults 才可看他人标签与姓名）；GET /api/pose/clips/:videoId/video 提供带 Range 的视频流；GET /api/pose/clips/:videoId/poster 返回实体切片首帧 JPG（posters/win_XXXXXX.jpg）；逻辑窗口先抽成独立 2 秒小片再下发；输出 pose trace 结构化日志。
+ * 边界：只读 data_video / data_pose / annotation_result；逻辑窗口由 media/poseSegment.ts 用 ffmpeg 抽片，严禁把源视频整段返回前端；poster 只读磁盘上已生成的首帧图、不现场生成；不写标注结果（写入见 routes/pose-annotations.ts），不改 schema；标注状态只读投影，不泄露标注人姓名给无权限角色。
+ * 关联：media/poseGroups.ts、media/byteRange.ts、media/posePoster.ts、routes/pose-annotations.ts、split/txt.ts（POSE_LABELS）、web AppPoseView.vue；ADR-0014。
  */
 import { createReadStream } from 'node:fs'
 import { stat } from 'node:fs/promises'
@@ -20,6 +20,7 @@ import {
   type PoseGroup,
   type PosePetSize,
 } from '../media/poseGroups.ts'
+import { POSE_LABELS } from '../split/txt.ts'
 
 const VIDEO_MIME = 'video/mp4'
 
@@ -42,7 +43,8 @@ function asPetSize(value: string): PosePetSize | null {
 
 export async function poseClipRoutes(app: FastifyInstance): Promise<void> {
   app.get('/api/pose/clips', async (request, reply) => {
-    if (!(await requireSessionUser(request, reply))) return
+    const viewer = await requireSessionUser(request, reply)
+    if (!viewer) return
     const query = request.query as Record<string, unknown>
     const parsed = parsePoseGroupFilter(query.segmentSeconds, query.petSize)
     if (!parsed.ok) {
@@ -101,7 +103,7 @@ export async function poseClipRoutes(app: FastifyInstance): Promise<void> {
         serverCache: 'none',
         source: 'postgresql',
       })
-      return { groups, selected: null, total: 0, items: [] }
+      return { groups, selected: null, labels: POSE_LABELS, total: 0, items: [] }
     }
 
     const itemsStarted = performance.now()
@@ -117,6 +119,20 @@ export async function poseClipRoutes(app: FastifyInstance): Promise<void> {
         petSize: true,
         materialized: true,
         filePath: true,
+        // 一人一结果：一个窗口最多一条结果行，取 1 条即可。
+        dataPoses: {
+          take: 1,
+          select: {
+            annotationResult: {
+              select: {
+                label: true,
+                annotatorId: true,
+                annotatedAt: true,
+                annotator: { select: { displayName: true } },
+              },
+            },
+          },
+        },
       },
     })
     const itemsDbMs = roundMs(performance.now() - itemsStarted)
@@ -133,6 +149,10 @@ export async function poseClipRoutes(app: FastifyInstance): Promise<void> {
     )
     const items = rows.map((row, index) => {
       const version = versions[index] ?? { clipVersion: '0', posterVersion: '' }
+      const result = row.dataPoses[0]?.annotationResult ?? null
+      const mine = result !== null && result.annotatorId === viewer.userId
+      // 无 canViewOthersResults 时只能看到“已标注”，看不到标签内容与标注人姓名。
+      const visible = result !== null && (mine || viewer.role.canViewOthersResults)
       return {
         videoId: row.videoId,
         rawVideo: row.rawVideo,
@@ -145,6 +165,14 @@ export async function poseClipRoutes(app: FastifyInstance): Promise<void> {
         offsetSeconds: row.materialized ? 0 : row.startSeconds,
         playUrl: `/api/pose/clips/${row.videoId}/video?v=${version.clipVersion}`,
         posterUrl: version.posterVersion ? `/api/pose/clips/${row.videoId}/poster?v=${version.posterVersion}` : '',
+        annotation: result
+          ? {
+              label: visible ? result.label : null,
+              annotatedAt: result.annotatedAt.toISOString(),
+              mine,
+              annotatorDisplayName: visible && !mine ? result.annotator.displayName : null,
+            }
+          : null,
       }
     })
     tracePose(request, {
@@ -154,12 +182,14 @@ export async function poseClipRoutes(app: FastifyInstance): Promise<void> {
       filter,
       groupsCount: groups.length,
       itemsCount: items.length,
+      labelsCount: POSE_LABELS.length,
+      annotatedCount: items.filter((item) => item.annotation !== null).length,
       groupsDbMs,
       itemsDbMs,
       serverCache: 'none',
       source: 'postgresql',
     })
-    return { groups, selected, total: items.length, items }
+    return { groups, selected, labels: POSE_LABELS, total: items.length, items }
   })
 
   app.get('/api/pose/clips/:videoId/video', async (request, reply) => {

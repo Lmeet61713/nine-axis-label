@@ -1,20 +1,66 @@
 <!--
-  模块：姿态标注视频预览页（/app/pose，姿态标注预览 · 2026-12-27）
-  职责：读取 /api/pose/clips 的窗口，按 (segmentSeconds, petSize) 切分方案分组；三路 video 轮换——一路显示当前窗口，另两路提前载入并解码下一段与下下段，点击“下一段”只做切换；预热未命中时立刻切到目标槽并显示 poster 首帧（静态图），视频 ready 后开播；支持上一段/下一段、加载/空/错误态与重试。
-  边界：只读窗口预览；每次只持有当前与后两段三片（不加载、不缓存完整源视频）；不读 data、不写标注结果、不做标签选择/提交、不按角色分叉、不接入正式任务分配；三角色登录后看到同一页面。
-  关联：poseClips.ts、router/index.ts、apps/api/src/routes/pose-clips.ts；ADR-0014。
+  模块：姿态标注页（/app/pose，姿态标注预览 + 基础标注 · 2026-12-27 / 2026-12-31）
+  职责：读取 /api/pose/clips 的窗口，按 (segmentSeconds, petSize) 切分方案分组；三路 video 轮换——一路显示当前窗口，另两路提前载入并解码下一段与下下段，点击“下一段”只做切换；预热未命中时立刻切到目标槽并显示 poster 首帧（静态图），视频 ready 后开播；右侧面板提供 9 个姿态标签选择与提交，提交成功后自动进入下一段，并显示本组已标注进度。
+  边界：每次只持有当前与后两段三片（不加载、不缓存完整源视频）；标签清单与标注状态全部来自接口，前端不硬编码标签；不做草稿/自动保存、审核返工、多人聚合与任务分配；无 can_label 的账号只读预览。
+  关联：poseClips.ts、stores/auth.ts、router/index.ts、apps/api/src/routes/pose-clips.ts、apps/api/src/routes/pose-annotations.ts；ADR-0014、ADR-0008。
 -->
 <script setup lang="ts">
 import axios from 'axios'
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, type ComponentPublicInstance } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, type ComponentPublicInstance } from 'vue'
 import { RouterLink } from 'vue-router'
 import { http } from '../api/http'
 import {
   posePetSizeText,
+  type PoseAnnotationSaved,
   type PoseClipGroup,
   type PoseClipItem,
   type PoseClipsResponse,
 } from '../poseClips'
+import { useAuthStore } from '../stores/auth'
+
+const auth = useAuthStore()
+const canLabel = computed(() => auth.user?.permissions.canLabel === true)
+/** 元数据显隐权限：超管始终可用；其他角色由 role.vision_data 决定（默认开启，超管可关闭）。 */
+const visionDataAllowed = computed(
+  () => auth.user?.roleCode === 'super_admin' || auth.user?.permissions.visionData === true,
+)
+const metadataExpanded = ref(true)
+const metadataDenied = ref(false)
+let metadataDeniedTimer: number | null = null
+
+function clearMetadataDeniedTimer(): void {
+  if (metadataDeniedTimer !== null) {
+    window.clearTimeout(metadataDeniedTimer)
+    metadataDeniedTimer = null
+  }
+}
+
+function showMetadataDenied(): void {
+  metadataDenied.value = true
+  clearMetadataDeniedTimer()
+  metadataDeniedTimer = window.setTimeout(() => {
+    metadataDeniedTimer = null
+    metadataDenied.value = false
+  }, 2000)
+}
+
+function toggleMetadata(): void {
+  if (!visionDataAllowed.value) {
+    showMetadataDenied()
+    return
+  }
+  metadataDenied.value = false
+  metadataExpanded.value = !metadataExpanded.value
+}
+
+watch(
+  visionDataAllowed,
+  (allowed) => {
+    metadataExpanded.value = allowed
+    if (allowed) metadataDenied.value = false
+  },
+  { immediate: true },
+)
 
 const groups = ref<PoseClipGroup[]>([])
 const selectedKey = ref('')
@@ -36,6 +82,13 @@ const activeSlot = ref(0)
 const pendingSlot = ref<number | null>(null)
 const loadingSlot = ref<number | null>(null)
 const lastSwitchMs = ref<number | null>(null)
+/** 标注区：标签清单与已选标签来自接口下发；保存成功后短暂提示并自动跳下一段。 */
+const labelOptions = ref<string[]>([])
+const selectedLabel = ref<string | null>(null)
+const saving = ref(false)
+const saveError = ref('')
+const saveNotice = ref('')
+let advanceTimer: number | null = null
 const slotVideoEls: (HTMLVideoElement | null)[] = [null, null, null]
 
 function setSlotElement(index: number, el: Element | ComponentPublicInstance | null): void {
@@ -60,6 +113,22 @@ const schemeText = computed(() =>
 )
 const canGoPrevious = computed(() => currentIndex.value > 0 && !groupLoading.value)
 const canGoNext = computed(() => currentIndex.value < clips.value.length - 1 && !groupLoading.value)
+const annotatedCount = computed(() => clips.value.filter((clip) => clip.annotation !== null).length)
+const groupTotal = computed(() => clips.value.length)
+/** 我的标注（可改标签）；他人已标注时为 null 且窗口只读。 */
+const mineAnnotation = computed(() => {
+  const annotation = currentClip.value?.annotation ?? null
+  return annotation?.mine ? annotation : null
+})
+const currentLocked = computed(() => currentClip.value?.annotation?.mine === false)
+const saveDisabled = computed(
+  () =>
+    !canLabel.value ||
+    currentLocked.value ||
+    saving.value ||
+    selectedLabel.value === null ||
+    (mineAnnotation.value !== null && mineAnnotation.value.label === selectedLabel.value),
+)
 
 function groupLabel(group: PoseClipGroup): string {
   return `${group.segmentSeconds} 秒 · ${posePetSizeText(group.petSize)}（${group.clipCount} 段）`
@@ -89,10 +158,16 @@ function pauseAllVideos(): void {
 
 function resetClipView(): void {
   pauseAllVideos()
+  clearAdvanceTimer()
   clips.value = []
   currentIndex.value = 0
   videoLoading.value = false
   videoError.value = ''
+  labelOptions.value = []
+  selectedLabel.value = null
+  saving.value = false
+  saveError.value = ''
+  saveNotice.value = ''
   pendingSlot.value = null
   loadingSlot.value = null
   slotSrc.value = ['', '', '']
@@ -104,6 +179,7 @@ function resetClipView(): void {
 function applyResponse(data: PoseClipsResponse): void {
   groups.value = data.groups
   selectedKey.value = data.selected?.key ?? ''
+  labelOptions.value = data.labels
   clips.value = data.items
   currentIndex.value = 0
   groupError.value = ''
@@ -177,6 +253,7 @@ function retryCurrentGroup(): void {
 
 function moveClip(offset: -1 | 1): void {
   if (groupLoading.value || clips.value.length === 0) return
+  clearAdvanceTimer()
   const nextIndex = currentIndex.value + offset
   if (nextIndex < 0 || nextIndex >= clips.value.length) return
   switchStartedAt = performance.now()
@@ -184,6 +261,53 @@ function moveClip(offset: -1 | 1): void {
   currentIndex.value = nextIndex
   activateClip(nextIndex)
 }
+
+function clearAdvanceTimer(): void {
+  if (advanceTimer !== null) {
+    window.clearTimeout(advanceTimer)
+    advanceTimer = null
+  }
+}
+
+/** 提交当前窗口标签：成功写库后 260ms 自动进入下一段（末段停留）。 */
+async function submitAnnotation(): Promise<void> {
+  const clip = currentClip.value
+  const label = selectedLabel.value
+  if (!canLabel.value || !clip || label === null || saveDisabled.value) return
+  saving.value = true
+  saveError.value = ''
+  saveNotice.value = ''
+  try {
+    const response = await http.put<PoseAnnotationSaved>(`/pose/clips/${clip.videoId}/annotation`, { label })
+    clip.annotation = {
+      label: response.data.label,
+      annotatedAt: response.data.annotatedAt,
+      mine: true,
+      annotatorDisplayName: null,
+    }
+    saveNotice.value = `已保存：${response.data.label}`
+    if (canGoNext.value) {
+      clearAdvanceTimer()
+      advanceTimer = window.setTimeout(() => {
+        advanceTimer = null
+        moveClip(1)
+      }, 260)
+    }
+  } catch (error) {
+    saveError.value = errorMessage(error, '保存标注失败，请稍后重试。')
+  } finally {
+    saving.value = false
+  }
+}
+
+// 换段后把标签选择恢复成该段已有的“我的标注”，避免上一段的选择串到下一段。
+watch(currentClip, (clip) => {
+  clearAdvanceTimer()
+  saveError.value = ''
+  saveNotice.value = ''
+  const mine = clip?.annotation?.mine ? clip.annotation : null
+  selectedLabel.value = mine?.label ?? null
+})
 
 /** 切换目标片段：命中预热槽就直接对调；未命中则立刻把这个槽切到前台（显示首帧海报），视频 ready 后再开播。 */
 function activateClip(index: number): void {
@@ -341,6 +465,8 @@ onMounted(() => {
 onBeforeUnmount(() => {
   disposed = true
   listRequestId += 1
+  clearAdvanceTimer()
+  clearMetadataDeniedTimer()
   pauseAllVideos()
 })
 </script>
@@ -350,9 +476,9 @@ onBeforeUnmount(() => {
     <header class="pose-heading">
       <div class="heading-copy">
         <p class="eyebrow"><span class="eyebrow-dot" aria-hidden="true" />POSE ANNOTATION · 姿态标注</p>
-        <h1 id="pose-title">姿态视频预览</h1>
+        <h1 id="pose-title">姿态视频标注</h1>
         <p class="page-lead">
-          选择切分方案，逐段查看实验切片的真实画面。当前先完成预览与播放，标注操作将在正式任务接入后开放。
+          逐段查看姿态窗口并给出标签；选择标签提交后自动进入下一段。当前一人一结果，提交即写入标注结果。
         </p>
       </div>
       <div class="heading-side">
@@ -402,7 +528,10 @@ onBeforeUnmount(() => {
             </svg>
           </div>
         </div>
-        <p id="scheme-hint" class="toolbar-hint">按「秒数 · 体型」分组，同一时刻只查看一组实验切片。</p>
+        <p id="scheme-hint" class="toolbar-hint">按「秒数 · 体型」分组，同一时刻只查看一组窗口。</p>
+        <p v-if="!groupLoading && clips.length > 0" class="toolbar-progress">
+          本组已标注 <strong>{{ annotatedCount }}</strong> / {{ groupTotal }}
+        </p>
       </div>
 
       <section v-if="groupLoading" class="state-card state-card--compact" aria-live="polite" aria-busy="true">
@@ -493,12 +622,26 @@ onBeforeUnmount(() => {
           </div>
         </div>
 
-        <aside class="clip-panel" aria-labelledby="clip-panel-title">
-          <p class="panel-kicker">CLIP INFORMATION</p>
-          <h2 id="clip-panel-title">当前片段</h2>
-          <p class="panel-lead">实验切片预览，不记录标注结果。</p>
+        <aside class="clip-panel" :class="{ 'clip-panel--facts-hidden': !metadataExpanded }" aria-labelledby="clip-panel-title">
+          <div class="panel-head">
+            <div>
+              <p class="panel-kicker">CLIP ANNOTATION</p>
+              <h2 id="clip-panel-title">当前片段</h2>
+            </div>
+            <button
+              type="button"
+              class="metadata-toggle"
+              :aria-expanded="metadataExpanded"
+              aria-controls="clip-facts"
+              @click="toggleMetadata"
+            >
+              {{ metadataExpanded ? '隐藏元数据' : '展开元数据' }}
+            </button>
+          </div>
+          <p v-if="metadataDenied" class="metadata-denied" role="status">暂无权限</p>
+          <p class="panel-lead">选择姿态标签并提交，结果写入 annotation_result。</p>
 
-          <dl class="clip-facts">
+          <dl v-show="metadataExpanded" id="clip-facts" class="clip-facts">
             <div>
               <dt>当前方案</dt>
               <dd>{{ schemeText }} · {{ clips.length }} 段</dd>
@@ -529,9 +672,49 @@ onBeforeUnmount(() => {
             </div>
           </dl>
 
-          <div class="panel-note">
-            <span class="note-mark" aria-hidden="true">i</span>
-            <p>正式标注、任务分配与 <code>segmentSeconds</code> 校验将在 CSV 切分流程完成后接入；当前仅供预览。</p>
+          <div class="annotation-box">
+            <div class="annotation-head">
+              <h3>姿态标签</h3>
+              <span class="annotation-progress">已标注 {{ annotatedCount }} / {{ groupTotal }}</span>
+            </div>
+
+            <p v-if="mineAnnotation" class="annotation-status annotation-status--mine">
+              我的标注：<strong>{{ mineAnnotation.label }}</strong>
+            </p>
+            <p v-else-if="currentLocked" class="annotation-status annotation-status--locked">
+              已被其他标注员标注<template v-if="currentClip.annotation?.label">：{{ currentClip.annotation.label }}</template>
+              <template v-if="currentClip.annotation?.annotatorDisplayName"> · {{ currentClip.annotation.annotatorDisplayName }}</template>
+            </p>
+            <p v-else class="annotation-status">尚未标注</p>
+
+            <div v-if="canLabel" class="label-grid" role="group" aria-label="姿态标签">
+              <button
+                v-for="label in labelOptions"
+                :key="label"
+                type="button"
+                class="label-chip"
+                :class="{ 'is-active': selectedLabel === label }"
+                :disabled="currentLocked || saving"
+                :aria-pressed="selectedLabel === label"
+                @click="selectedLabel = label"
+              >
+                {{ label }}
+              </button>
+            </div>
+            <p v-else class="annotation-note">当前账号没有标注权限（仅可预览）。</p>
+
+            <p v-if="saveError" class="annotation-error" role="alert">{{ saveError }}</p>
+            <p v-else-if="saveNotice" class="annotation-notice" aria-live="polite">{{ saveNotice }}</p>
+
+            <button
+              v-if="canLabel"
+              type="button"
+              class="annotation-submit"
+              :disabled="saveDisabled"
+              @click="submitAnnotation"
+            >
+              {{ saving ? '保存中…' : '提交标注' }}
+            </button>
           </div>
         </aside>
       </div>
@@ -732,6 +915,19 @@ h1 {
   color: #7a8f82;
   font-size: 11.5px;
   line-height: 1.6;
+}
+
+.toolbar-progress {
+  margin: 0;
+  color: #4f7b66;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.toolbar-progress strong {
+  color: #2f5c48;
+  font-family: var(--mono);
+  font-size: 12px;
 }
 
 .state-card {
@@ -1105,6 +1301,52 @@ h1 {
   line-height: 1.35;
 }
 
+.panel-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.metadata-toggle {
+  flex: none;
+  margin-top: 4px;
+  padding: 5px 10px;
+  border: 1px solid rgba(70, 104, 91, 0.22);
+  border-radius: 999px;
+  background: #fbfdf8;
+  color: #4f6d5d;
+  font-family: var(--sans);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease, color 0.14s ease;
+}
+
+.metadata-toggle:hover {
+  border-color: rgba(77, 119, 98, 0.45);
+  background: #f3faf4;
+  color: #2f4f3f;
+}
+
+.metadata-toggle:focus-visible {
+  outline: 2px solid #4f9378;
+  outline-offset: 2px;
+}
+
+.metadata-denied {
+  margin: 8px 0 0;
+  padding: 6px 10px;
+  border: 1px solid rgba(190, 92, 74, 0.26);
+  border-radius: 8px;
+  background: rgba(255, 245, 240, 0.82);
+  color: #9a4434;
+  font-size: 11px;
+  line-height: 1.5;
+}
+
 .panel-lead {
   margin: 6px 0 0;
   color: #768b7e;
@@ -1150,43 +1392,143 @@ h1 {
   font-size: 10.5px;
 }
 
-.panel-note {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  margin-top: 10px;
-  padding: 11px 11px 10px;
-  border: 1px solid rgba(197, 154, 91, 0.22);
-  border-radius: 12px;
-  background: rgba(253, 247, 233, 0.76);
+.annotation-box {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
 }
 
-.note-mark {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  width: 15px;
-  height: 15px;
-  margin-top: 1px;
-  border: 1px solid rgba(171, 128, 72, 0.45);
-  border-radius: 50%;
-  color: #9a7545;
+.annotation-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.annotation-head h3 {
+  margin: 0;
+  color: #2f4c3e;
   font-family: var(--serif);
-  font-size: 9px;
+  font-size: 15px;
   font-weight: 700;
 }
 
-.panel-note p {
-  margin: 0;
-  color: #7c6b51;
-  font-size: 11px;
-  line-height: 1.75;
+.annotation-progress {
+  color: #7b8f83;
+  font-family: var(--mono);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
 }
 
-.panel-note code {
-  font-family: var(--mono);
-  font-size: 9.5px;
+.annotation-status {
+  margin: 8px 0 0;
+  color: #7a8f82;
+  font-size: 11.5px;
+  line-height: 1.65;
+}
+
+.annotation-status--mine {
+  color: #3d6a55;
+}
+
+.annotation-status--mine strong {
+  color: #24503c;
+}
+
+.annotation-status--locked {
+  color: #8a6a4c;
+}
+
+.label-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.label-chip {
+  padding: 7px 6px;
+  border: 1px solid rgba(77, 119, 98, 0.22);
+  border-radius: 9px;
+  background: #fbfdf8;
+  color: #33523f;
+  font-family: var(--sans);
+  font-size: 12px;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease, color 0.14s ease;
+}
+
+.label-chip:hover:not(:disabled) {
+  border-color: rgba(77, 119, 98, 0.45);
+  background: #f3faf4;
+}
+
+.label-chip.is-active {
+  border-color: #4f9378;
+  background: #e8f5ec;
+  color: #1f4634;
+  font-weight: 600;
+}
+
+.label-chip:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+.label-chip.is-active:disabled {
+  opacity: 0.7;
+}
+
+.annotation-note {
+  margin: 10px 0 0;
+  color: #8a9b90;
+  font-size: 11px;
+  line-height: 1.7;
+}
+
+.annotation-error,
+.annotation-notice {
+  margin: 9px 0 0;
+  font-size: 11.5px;
+  line-height: 1.6;
+}
+
+.annotation-error {
+  color: #a45a45;
+}
+
+.annotation-notice {
+  color: #3d6a55;
+}
+
+.annotation-submit {
+  width: 100%;
+  margin-top: 12px;
+  padding: 9px 14px;
+  border: 1px solid #3f725c;
+  border-radius: 10px;
+  background: #356b55;
+  color: #fbfdf9;
+  font-family: var(--sans);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.16s ease;
+}
+
+.annotation-submit:hover:not(:disabled) {
+  background: #2c5d49;
+}
+
+.annotation-submit:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+.annotation-submit:focus-visible,
+.label-chip:focus-visible {
+  outline: 2px solid #4f9378;
+  outline-offset: 2px;
 }
 
 @media (max-width: 980px) {
@@ -1200,8 +1542,8 @@ h1 {
     column-gap: 24px;
   }
 
-  .clip-panel > .panel-kicker,
-  .clip-panel > h2,
+  .clip-panel > .panel-head,
+  .clip-panel > .metadata-denied,
   .clip-panel > .panel-lead {
     grid-column: 1 / -1;
   }
@@ -1210,9 +1552,13 @@ h1 {
     margin-top: 12px;
   }
 
-  .panel-note {
+  .annotation-box {
     align-self: end;
     margin-top: 12px;
+  }
+
+  .clip-panel--facts-hidden .annotation-box {
+    grid-column: 1 / -1;
   }
 }
 
@@ -1307,7 +1653,9 @@ h1 {
 
 @media (prefers-reduced-motion: reduce) {
   .action-button,
-  .nav-button {
+  .nav-button,
+  .label-chip,
+  .annotation-submit {
     transition: none;
   }
 

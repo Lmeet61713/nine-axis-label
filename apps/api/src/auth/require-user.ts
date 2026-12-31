@@ -9,7 +9,7 @@ import { loadEnv } from '../config/env.ts'
 import { prisma } from '../db/prisma.ts'
 import { readSessionCookie, verifySessionToken } from './session.ts'
 
-export type PermissionKey = 'canLabel' | 'canViewProgress' | 'canViewOthersResults' | 'canImportSplit'
+export type PermissionKey = 'canLabel' | 'canViewProgress' | 'canViewOthersResults' | 'canImportSplit' | 'visionData'
 
 /** 读取会话 Cookie 对应的 active 用户（含 role）；无效/过期/禁用返回 null。 */
 export async function findSessionUser(request: FastifyRequest) {

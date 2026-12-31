@@ -1,25 +1,28 @@
 <!--
-  模块：个人主页（/app/profile，个人主页第一版）
-  职责：展示当前用户账号信息；默认面板用月度标注折线图展示本月每天标注标签数；左侧设置栏按需打开修改密码、隐私说明与注销账号，并链接只读权限总览；退出登录与注销均需二级确认。
-  边界：只读取当前登录用户的 user/role 数据；密码只提交不显示；权限位只读；注销按开发期规则删除本人账号、结果与计数；不含头像上传或权限修改；真实活动数据来自只读接口 /api/auth/me/activity。
-  关联：stores/auth.ts、profilePermissions.ts、profileActivity.ts、components/ProfileActivityChart.vue、components/AppShell.vue、views/AppPermissionsView.vue、apps/api/src/routes/auth.ts。
+  模块：个人主页（/app/profile，个人主页第一版 + 数据资产面板 2026-12-31）
+  职责：展示当前用户账号信息；默认面板用月度标注折线图展示本月每天标注标签数；左侧设置栏按需打开修改密码、数据资产（超管可见双圆盘，非超管显示暂无权限）、隐私说明与注销账号，并链接权限总览；退出登录与注销均需二级确认。
+  边界：只读取当前登录用户的 user/role 数据；数据资产接口仅超管调用 /data-assets，非超管只显示锁定提示不发请求；密码只提交不显示；权限位只读（管理入口在权限总览）；注销按开发期规则删除本人账号、结果与计数；不含头像上传；活动数据来自只读接口 /api/auth/me/activity。
+  关联：stores/auth.ts、profilePermissions.ts、profileActivity.ts、dataAssets.ts、components/ProfileActivityChart.vue、components/DataAssetDonut.vue、components/AppShell.vue、views/AppPermissionsView.vue、apps/api/src/routes/auth.ts、apps/api/src/routes/data-assets.ts。
 -->
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
 import { http } from '../api/http'
 import ProfileActivityChart from '../components/ProfileActivityChart.vue'
+import DataAssetDonut from '../components/DataAssetDonut.vue'
 import { PROFILE_PERMISSIONS } from '../profilePermissions'
 import type { ProfileActivity } from '../profileActivity'
+import type { DataAssetsResponse } from '../dataAssets'
 import { useAuthStore } from '../stores/auth'
 
-type SettingsPanel = 'overview' | 'password' | 'privacy' | 'danger'
+type SettingsPanel = 'overview' | 'assets' | 'password' | 'privacy' | 'danger'
 
 const router = useRouter()
 const auth = useAuthStore()
 const user = computed(() => auth.user)
 const avatarText = computed(() => (user.value?.displayName || user.value?.username || '宠').trim().slice(0, 1) || '宠')
 const allowedCount = computed(() => PROFILE_PERMISSIONS.filter((item) => user.value?.permissions[item.key]).length)
+const isSuperAdmin = computed(() => user.value?.roleCode === 'super_admin')
 
 const activePanel = ref<SettingsPanel>('overview')
 const passwordForm = reactive({ current: '', next: '', confirm: '' })
@@ -32,11 +35,48 @@ const deleteError = ref('')
 const activity = ref<ProfileActivity | null>(null)
 const activityLoading = ref(true)
 const activityError = ref('')
+const assets = ref<DataAssetsResponse | null>(null)
+const assetsLoading = ref(false)
+const assetsError = ref('')
+const assetsLoaded = ref(false)
+
+const poseAssetSegments = computed(() =>
+  (assets.value?.pose.segments ?? []).map((segment) => ({
+    label: `${segment.segmentSeconds} 秒段`,
+    value: segment.count,
+    percent: segment.percent,
+  })),
+)
+const audioAssetSegments = computed(() =>
+  (assets.value?.audio.segments ?? []).map((segment) => ({
+    label: `${segment.segmentSeconds} 秒段`,
+    value: segment.count,
+    percent: segment.percent,
+  })),
+)
+
+async function loadAssets(): Promise<void> {
+  if (!isSuperAdmin.value) return
+  assetsLoading.value = true
+  assetsError.value = ''
+  try {
+    const response = await http.get<DataAssetsResponse>('/data-assets')
+    assets.value = response.data
+    assetsLoaded.value = true
+  } catch {
+    assetsError.value = '数据资产暂时没有加载出来，请稍后重试。'
+  } finally {
+    assetsLoading.value = false
+  }
+}
 
 function openPanel(panel: SettingsPanel): void {
   activePanel.value = panel
   passwordError.value = ''
   deleteError.value = ''
+  if (panel === 'assets' && isSuperAdmin.value && !assetsLoaded.value && !assetsLoading.value) {
+    void loadAssets()
+  }
 }
 
 async function loadActivity(): Promise<void> {
@@ -205,6 +245,16 @@ function closePanel(): void {
           </RouterLink>
           <button
             class="settings-item"
+            :class="{ 'is-active': activePanel === 'assets' }"
+            type="button"
+            :aria-pressed="activePanel === 'assets'"
+            @click="openPanel('assets')"
+          >
+            <span>数据资产</span>
+            <span class="item-arrow" aria-hidden="true">→</span>
+          </button>
+          <button
+            class="settings-item"
             :class="{ 'is-active': activePanel === 'privacy' }"
             type="button"
             :aria-pressed="activePanel === 'privacy'"
@@ -289,6 +339,47 @@ function closePanel(): void {
               <span class="hint">修改成功后需用新密码重新登录。</span>
             </div>
           </form>
+        </section>
+
+        <section v-else-if="activePanel === 'assets'" class="panel assets-panel" aria-labelledby="assets-title">
+          <div class="panel-heading">
+            <p class="panel-index">DATA ASSETS · 数据资产</p>
+            <h2 id="assets-title">数据资产</h2>
+          </div>
+          <template v-if="!isSuperAdmin">
+            <p class="panel-lead">数据资产用于查看切分出的姿态与音频数据统计（仓库），当前为二级权限，仅超级管理员可查看。</p>
+            <div class="assets-locked" role="status">
+              <span class="assets-locked-mark" aria-hidden="true">!</span>
+              <div>
+                <p class="assets-locked-title">暂无权限</p>
+                <p>当前账号无法打开数据资产，请联系超级管理员。</p>
+              </div>
+            </div>
+          </template>
+          <template v-else>
+            <p class="panel-lead">统计已切分入库的数据资产：姿态数据按窗口秒数展示数量与占比，音频数据暂未接入。</p>
+            <div v-if="assetsLoading" class="chart-state" role="status">正在统计数据资产…</div>
+            <div v-else-if="assetsError" class="chart-state chart-state--error" role="alert">
+              <span>{{ assetsError }}</span>
+              <button class="button button--secondary" type="button" @click="loadAssets">重新加载</button>
+            </div>
+            <div v-else-if="assets" class="assets-grid">
+              <DataAssetDonut
+                title="姿态数据"
+                subtitle="按切分窗长统计的窗口数量与占比"
+                :total="assets.pose.total"
+                :segments="poseAssetSegments"
+                empty-text="还没有切分出的姿态数据，请先到数据导入与切分完成一次执行。"
+              />
+              <DataAssetDonut
+                title="音频数据"
+                subtitle="音频标注与音频切分尚未接入"
+                :total="assets.audio.total"
+                :segments="audioAssetSegments"
+                empty-text="暂无音频数据，音频圆盘将在后续接入。"
+              />
+            </div>
+          </template>
         </section>
 
         <section v-else-if="activePanel === 'privacy'" class="panel privacy-panel" aria-labelledby="privacy-title">
@@ -877,6 +968,58 @@ h1 {
   background: rgba(255, 240, 232, 0.72);
 }
 
+.assets-panel {
+  background:
+    radial-gradient(circle at 94% 2%, rgba(190, 227, 208, 0.3), transparent 36%),
+    rgba(255, 254, 249, 0.9);
+}
+
+.assets-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  margin-top: 4px;
+}
+
+.assets-locked {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  margin-top: 6px;
+  padding: 18px 20px;
+  border: 1px dashed rgba(177, 85, 65, 0.28);
+  border-radius: 14px;
+  background: rgba(255, 246, 240, 0.72);
+}
+
+.assets-locked-mark {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: rgba(197, 154, 91, 0.18);
+  color: #967344;
+  font-family: var(--serif);
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.assets-locked-title {
+  margin: 0 0 4px;
+  color: #8f4636;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.assets-locked p {
+  margin: 0;
+  color: #8d6258;
+  font-size: 12px;
+  line-height: 1.8;
+}
+
 .confirm-backdrop {
   position: fixed;
   inset: 0;
@@ -917,6 +1060,10 @@ h1 {
   .profile-workspace {
     grid-template-columns: 1fr;
     gap: 16px;
+  }
+
+  .assets-grid {
+    grid-template-columns: 1fr;
   }
 
   .profile-sidebar {

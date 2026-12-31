@@ -16,7 +16,7 @@
 | `videos.ts` | 顶层视频扫描与 ffprobe；起点优先级 `video_starts.csv` → 文件名 14 位时间+offset → `creation_time` |
 | `planner.ts` | 按 CSV 时间轴独立切 2 秒窗、左闭右开、有效行 ≥100、整窗有效、匹配完整覆盖的源视频 |
 | `planStore.ts` | `split-plans/<planId>/` 的 `plan.json`/`state.json`/`windows.jsonl`/`source.csv` 读写、哈希、路径校验、Windows 原子写重试 |
-| `txt.ts` | 与桌面 `export_txt.build_text` 对齐的未标注窗口 txt 渲染 |
+| `txt.ts` | 与桌面 `export_txt.build_text` 对齐的未标注窗口 txt 渲染；导出 `POSE_LABELS`（9 个姿态标签）同时作为标注接口白名单 |
 | `groups.ts` | 组名解析（`{宠物}_{体型}_{14位时间}.csv`）、组目录窗口快照、受管输出根校验、追加去重（哈希主路 + 连续时二分）、`collections.txt` 注册表 |
 | `executor.ts` | 校验计划/源快照/视频指纹与组快照，staging 写 txt，单事务写数据库，合并发布到 `<输出根>/<组名>/labels_txt/` 并重建注册表；失败补偿本计划行与已发布 txt |
 | `planRunner.ts` | 扫描/执行异步任务、视频组前缀校验、追加去重与续号、当前计划、单活动计划约束、确认/取消、服务启动时标记中断 |

@@ -18,10 +18,12 @@
 - `src/router/index.ts`：公开路由 `/` → `LandingView`、`/login` → `LoginView`、`/scaffold` → `HomeView`，`/landing` 重定向到 `/`；内部路由 `/app` 使用同时含顶栏与 `RouterView` 的 `AppShell`，子路由为 `''`（内部首页）、`about`（了解项目）、`pose`（姿态标注 → `AppPoseView` 视频预览）、`audio`（音频标注 → 占位页）、`profile`（个人主页）、`profile/permissions`（权限总览）、`data/import`（CSV 切分计划）；`beforeEach` 首次需要时 `loadSession()`，未登录访问 `/app*` → `/login?redirect=...`，已登录访问 `/login` → 安全 redirect 或 `/app`；`afterEach` 更新标题
 - `src/authRedirect.ts`：`DEFAULT_AUTH_LANDING = '/app'`，`resolveAuthRedirect()` 只允许 `/app` 及子路径/查询/锚点，过滤外链、`//`、`/outside` 等开放跳转
 - `src/appSections.ts`：三个栏目（了解项目 / 姿态标注 / 音频标注）的唯一展示配置——标题、说明、路由、宠物插画变体、是否“即将开放”；姿态已开放实验切片预览（`upcoming:false`），音频仍为即将开放；顶栏与首页卡片共用
-- `src/profilePermissions.ts`：个人主页/权限总览共用的四项权限展示配置（标题、说明）；只读，不修改权限位；`canImportSplit` 说明指向超管导入页
+- `src/profilePermissions.ts`（2027-01-01 权限分级）：权限展示配置按 `group` 分组——通用权限（本轮先不做，空组不渲染）、一级权限（`canLabel` 标注数据、`visionData` 可视化前端元数据，可由超管双开关控制普通管理员/标注员）、二级权限（`canViewProgress`、`canViewOthersResults`、`canImportSplit`，写死仅超管）；另含 `LEVEL2_EXTRA_CARDS` 展示项“数据资产”；只读配置，不发起请求
+- `src/dataAssets.ts`（2027-01-01）：数据资产接口 DTO（`DataAssetSegment` / `DataAssetSlice` / `DataAssetsResponse`），与 `GET /api/data-assets` 对齐
+- `src/components/DataAssetDonut.vue`（2027-01-01）：数据资产圆盘组件（纯 props、内联 SVG 圆环、中心总数、图例数量/占比、空态圆环；不引外部图表库）
 - `src/videoImport.ts`：离线导入任务类型（`queued|processing|completed|failed`、进度等）与表单常量（秒数 1–10、默认 5、默认输出示例）
 - `src/splitPlan.ts`：CSV 切分计划前端类型（状态、计划文档、窗口、视频、剔除项、结果）；与 `/api/split-plans` 对齐，不包含切窗逻辑
-- `src/poseClips.ts`：姿态预览接口 DTO（`PoseClipGroup` / `PoseClipItem` / `PoseClipsResponse`）与体型中文名辅助；与 `/api/pose/clips` 对齐，不持久化
+- `src/poseClips.ts`：姿态标注接口 DTO（`PoseClipGroup` / `PoseClipItem` / `PoseAnnotation` / `PoseAnnotationSaved` / `PoseClipsResponse`，含 `labels` 与每项 `annotation`）与体型中文名辅助；与 `/api/pose/clips`、`PUT /api/pose/clips/:videoId/annotation` 对齐，标签不硬编码、不持久化状态
 - `src/profileActivity.ts`：个人主页月度标注活动数据类型（`ProfileActivity` / `ProfileActivityDay`），与 `GET /api/auth/me/activity` 返回对齐
 - `src/landingIntro.ts`：开场三幕纯时间轴——1.0s 两步走（两段 ease-in-out + 40ms 停顿）、8.2×→4.7×→1× 缩放（小桌面近景按 82% 视口宽自适应）、斜向弧线、黑边/HUD/文字/摄影师进度与缓动；仅做数值计算与同文档“已播放”标记，不访问 DOM
 - `src/components/LandingIntroOverlay.vue`：开场取景器遮罩——重黑边近黑墨绿机身、REC/时间码/4K·24FPS/电量/CAM 01/AF-C/EXIF HUD、对焦角标、圆形虚线对焦环、颗粒与玻璃反光；点击遮罩发出 skip
@@ -31,10 +33,10 @@
 - `src/components/README.md`：组件目录说明与约定
 - `src/views/AppHomeView.vue`：内部首页（`/app`）——欢迎当前用户、宠物插画、“选择一个栏目”与三张选择卡片（了解项目 / 姿态标注 / 音频标注）；姿态卡不再显示“即将开放”，音频卡仍显示；无统计数字/假数据
 - `src/views/AppAboutView.vue`：了解项目页（`/app/about`）——复用可靠品牌定位，说明三个栏目与当前建设阶段（姿态已上线实验切片预览、正式标注待 CSV 切分流程后接入）；不展开旧 PRD 未落地的多人/审核/计件口径
-- `src/views/AppPoseView.vue`：**姿态视频预览页（`/app/pose`，2026-12-27；2026-12-28 适配 materialized）**——进入读取 `/api/pose/clips`（只列 `materialized=true` 实体切片）；切分方案选择器；原生 `<video controls muted loop playsinline autoplay>` 自动静音循环播放；上一段/下一段；加载/无数据/错误与重试；空状态说明 CSV 文本切分阶段不生成实体切片；无角色分支、无标签/提交控件、无假数据
+- `src/views/AppPoseView.vue`：**姿态标注页（`/app/pose`，2026-12-27 预览；2026-12-31 基础标注；2027-01-01 元数据显隐）**——进入读取 `/api/pose/clips`；切分方案选择器；三路 `<video>` 轮换预热（当前 + 后两段，静态首帧 poster 兜底）；上一段/下一段；加载/无数据/错误与重试；右侧面板顶部始终显示「隐藏元数据 / 展开元数据」按钮：超管或 `visionData=true` 可切换 `.clip-facts` 显隐（默认展开），`visionData=false` 时默认折叠、点击提示“暂无权限”；9 个姿态标签按钮与提交（标签清单由接口下发，`canLabel=false` 只读并提示）；提交成功后 260 ms 自动跳下一段、末段停留，面板显示本组已标注进度；他人已标注的窗口只读，看不到标签时显示“已被其他标注员标注”；无草稿/审核/多人聚合
 - `src/views/AppAnnotationView.vue`：**音频标注占位页**（当前仅 `/app/audio` 使用；姿态路由已改用 `AppPoseView`）——“即将开放”说明、宠物插画、`!canLabel` 提示与返回内部首页；不实现播放/标注；没有假开始/上传按钮
-- `src/views/AppProfileView.vue`：个人主页（`/app/profile`）——大号首字头像、显示名/角色、`username` 与 `userId`（不显示任何密码行）；下方为左侧「账号设置」侧栏 + 右侧面板：默认「账号概览」显示本月每日标注活动折线图（读取 `/api/auth/me/activity`，含加载/错误重试/无数据态），侧栏可切换修改密码、我的权限（链接到权限总览）、隐私政策、退出登录（二级确认弹窗）、注销账号（二级确认面板；删除本人结果/计数/账号，`data` 保留）；各设置面板点击后才渲染
-- `src/views/AppPermissionsView.vue`：权限总览（`/app/profile/permissions`）——显示当前角色与四项权限的允许/不允许和说明；`can_import_split=true` 的「数据导入与切分」卡片是 RouterLink 到 `/app/data/import`，其余卡片只读；权限卡片悬停上浮/阴影/渐变光晕/状态微动效（`prefers-reduced-motion` 下关闭）
+- `src/views/AppProfileView.vue`：个人主页（`/app/profile`）——大号首字头像、显示名/角色、`username` 与 `userId`（不显示任何密码行）；下方为左侧「账号设置」侧栏 + 右侧面板：默认「账号概览」显示本月每日标注活动折线图（读取 `/api/auth/me/activity`，含加载/错误重试/无数据态），侧栏可切换修改密码、我的权限（链接到权限总览）、数据资产（2027-01-01：所有角色可见；超管打开时调用 `/api/data-assets` 并排展示姿态数据与音频数据两张圆盘，非超管只显示“暂无权限”锁定面板且不发请求）、隐私政策、退出登录（二级确认弹窗）、注销账号（二级确认面板；删除本人结果/计数/账号，`data` 保留）；各设置面板点击后才渲染
+- `src/views/AppPermissionsView.vue`（2027-01-01 权限分级）：权限总览与超管权限管理（`/app/profile/permissions`）——按一级权限（标注数据、可视化前端元数据）与二级权限（查看标注进度、查看他人结果、数据导入与切分、数据资产）分组；超管视角加载 `GET /api/roles/permissions`，一级权限卡片含左右两个无障碍开关分别控制普通管理员/标注员（`PATCH /api/roles/:roleCode/permissions`），二级权限仅显示“仅超级管理员”锁定卡片无开关、`canImportSplit` 超管仍可点击进入 `/app/data/import`；非超管视角只读展示自己的状态；通用权限空组不渲染；权限卡片悬停上浮/阴影/渐变光晕/状态微动效（`prefers-reduced-motion` 下关闭）
 - `src/views/AppDataImportView.vue`：**CSV 切分计划页（`/app/data/import`，2026-12-28）**——仅 `canImportSplit` 可用；表单上传 CSV、填视频文件夹/输出文件夹、选 small/large（窗口固定 2 秒）；扫描完成后同页显示解析口径、视频清单、剔除统计/警告、保留窗口分页表；有警告需勾选确认；确认后页面显示 txt/`data_pose`/`data_video` 数量与输出目录；取消待审返回表单；刷新页面从服务端恢复当前待审/执行/最近结果；不渲染播放器/切片；不写文件/数据库；无权限显示提示
 - `src/views/LoginView.vue`：开发登录（`/login`）——沿用品牌绿/米色视觉，账号/密码、密码显示切换、记住账号（localStorage 只存账号）、忘记密码提示、空值校验、真实调用后端登录与错误提示；成功后清空密码并跳转安全目标或 `/app`，不再有同页“登录成功”身份卡；已登录访问由守卫直接带入 `/app`；接收改密/注销后的提示 query（`reason=password-changed|account-deleted`）
 - `src/views/LandingView.vue`：公开宠派智能科技品牌首屏（`/`）——保留原视觉、原创小狗/摄影师 SVG、星点粒子与暂停；2026-12-23 新增开场三幕动效：实测狗静止位置后以 CSS 变量/rAF 驱动同一场景连续缩放与位移、狗本地两步步态、黑边取景框、hero/顶栏/底部提示平稳升起、摄影师淡入、首尾交接与跳过/降级；顶部登录小按钮跳 `/login`（已登录时经守卫进 `/app`）；不接业务接口
@@ -98,6 +100,8 @@ pnpm --filter @nine-axis-label/web build
 CSV 切分计划验证记录（2026-12-28）：用真实第二张模拟表与临时 30 秒合成视频，**API 全流程测试 4 项 + 浏览器 CDP 检查 15 项 + 表单上传/取消检查 9 项全部通过**——登录后恢复待审计划、显示 15 个窗口与解析口径、点击确认后页面显示完成且 data_pose/data_video 各写入 15 行、输出目录只有 `labels_txt`/15 个 txt；表单上传真实 CSV 能进入新计划待审，取消后返回表单；无页面异常/console.error。截图与报告存 `D:\nine-axis-label-data\split-test-20261228`（`split-plan-review-1440.png`、`split-plan-completed-1440.png`、`split-plan-form-1440.png`、`split-plan-form-upload-review-1440.png` 等），测试写入的数据、计划目录和输出目录已清理，服务保持运行。第一张桌面模拟表在原路径已不存在，第一格式由自动化测试生成的同类 CSV 覆盖。
 
 姿态预览验证记录（2026-12-27）：`pnpm --filter @nine-axis-label/web typecheck`、根 `pnpm build` 通过（仅既有大 chunk 提示）；无头 Edge 三账号 E2E **72 项通过**——annotator / admin / super_admin 分别真实登录→点击顶栏「姿态标注」→选择器含 2 秒/小体型 89 段、3 秒/大体型 60 段、5 秒/小体型 36 段且默认 2 秒/小体型→37 号片段实际播放（`readyState=4`、`currentTime` 前进、原生 controls/muted/loop/autoplay）→下一段 38 号→切 5 秒组首段 1 号、3 秒组首段 126 号→切回 2 秒→移动端 390×844 无横向溢出；13 个媒体请求全部 206（`Range: bytes=0-`）；无 `file://`、无未捕获异常/console.error、无姿态接口 4xx/5xx；页面不出现“即将开放/无标注权限”占位。截图与报告：`D:\nine-axis-label-data\pose-preview-20261227\pose-preview-e2e-report.json`（6 张截图同目录，仓库外）。**本次未改 `data`/`data_video` schema，`data` 仍 0 行、`data_video` 185 行与文件未动；E2E 临时行已清理，序列重置回 185。**
+
+权限分级与数据资产验证记录（2027-01-01）：API 全量 **93 passed**（17 files）；`web typecheck` 与 `build` 通过（仅既有大 chunk 提示）；无头 Edge CDP 检查通过——超管 `/app/profile/permissions` 显示 4 个一级权限开关（标注数据/可视化前端元数据 × 普通管理员/标注员）与二级权限锁定卡片（查看标注进度、查看他人结果、数据导入与切分、数据资产），无通用权限分组；超管 `/app/profile` 数据资产面板显示姿态数据圆盘（227 段，2 秒 89/39.2%、3 秒 59/26.0%、4 秒 44/19.4%、5 秒 35/15.4%）与音频空态圆盘；关闭标注员 `visionData` 后标注员 `/app/pose` 元数据默认隐藏、点击“展开元数据”提示“暂无权限”，恢复后默认展开并可隐藏/展开；标注员权限页 0 开关只读、数据资产点开显示“暂无权限”；无未捕获异常。截图（`superadmin-permissions.png`、`superadmin-data-assets.png`、`annotator-data-assets-locked.png`、`annotator-pose-no-permission.png`、`annotator-pose-expanded.png`）存 `runtime-data/tmp/ui-verify/`（已忽略，不入库）。
 
 ## 入口文档
 

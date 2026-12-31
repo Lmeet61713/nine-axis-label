@@ -1,18 +1,119 @@
 <!--
-  模块：权限总览页（/app/profile/permissions，个人主页第一版）
-  职责：只读展示当前用户角色、四项权限的允许/不允许状态与解释；can_import_split 为允许时「数据导入与切分」卡片可点击进入 /app/data/import。
-  边界：不修改 role/user 权限位；无权限的角色仍只读，不显示切分入口；不直接执行切分，实际权限由后端再次校验。
-  关联：profilePermissions.ts、stores/auth.ts、views/AppDataImportView.vue、router/index.ts。
+  模块：权限总览与权限管理页（/app/profile/permissions，权限分级 · 2026-12-31）
+  职责：按通用/一级/二级权限分组展示当前账号权限；超管视角可加载三角色权限矩阵，并用左右开关分别控制普通管理员/标注员的一级权限（标注数据、可视化前端元数据），二级权限仅展示锁定卡片；非超管只读展示自己的权限状态。
+  边界：不直接修改本地权限位，所有开关调用 PATCH /api/roles/:roleCode/permissions 由后端校验并写 role 表；不改用户、不执行切分；canImportSplit 超管视角仍保留进入导入页链接。
+  关联：profilePermissions.ts、stores/auth.ts、routes/roles.ts、routes/auth.ts、router/index.ts、docs/adr/ADR-0016。
 -->
 <script setup lang="ts">
-import { computed } from 'vue'
+import axios from 'axios'
+import { computed, onMounted, ref } from 'vue'
 import { RouterLink } from 'vue-router'
-import { PROFILE_PERMISSIONS } from '../profilePermissions'
+import { http } from '../api/http'
+import {
+  LEVEL2_EXTRA_CARDS,
+  PERMISSION_GROUPS,
+  PROFILE_PERMISSIONS,
+  type PermissionKey,
+} from '../profilePermissions'
 import { useAuthStore } from '../stores/auth'
+
+type ToggleRoleCode = 'admin' | 'annotator'
+
+interface RolePermissionRow {
+  roleCode: string
+  roleName: string
+  permissions: Record<PermissionKey, boolean>
+}
 
 const auth = useAuthStore()
 const user = computed(() => auth.user)
-const allowedCount = computed(() => PROFILE_PERMISSIONS.filter((item) => user.value?.permissions[item.key]).length)
+const isSuperAdmin = computed(() => user.value?.roleCode === 'super_admin')
+const allowedCount = computed(() =>
+  PROFILE_PERMISSIONS.filter((item) => user.value?.permissions[item.key]).length,
+)
+
+const level1Items = PROFILE_PERMISSIONS.filter((item) => item.group === 'level1')
+const level2Items = PROFILE_PERMISSIONS.filter((item) => item.group === 'level2')
+const level1Hint = PERMISSION_GROUPS.find((group) => group.key === 'level1')?.hint ?? ''
+const level2Hint = PERMISSION_GROUPS.find((group) => group.key === 'level2')?.hint ?? ''
+
+const roleRows = ref<RolePermissionRow[]>([])
+const rolesLoading = ref(false)
+const rolesError = ref('')
+const savingKey = ref<string | null>(null)
+const switchError = ref('')
+
+const level2Cards = computed(() => [
+  ...level2Items.map((item) => ({
+    key: item.key as string,
+    title: item.title,
+    description: item.description,
+    link: item.key === 'canImportSplit' && isSuperAdmin.value,
+    showMutedEnter: item.key === 'canImportSplit',
+  })),
+  ...LEVEL2_EXTRA_CARDS.map((card) => ({
+    key: card.key as string,
+    title: card.title,
+    description: card.description,
+    link: false,
+    showMutedEnter: false,
+  })),
+])
+
+function errorMessage(error: unknown, fallback: string): string {
+  if (axios.isAxiosError(error)) {
+    const payload = error.response?.data as { message?: unknown } | undefined
+    if (typeof payload?.message === 'string' && payload.message.length > 0) return payload.message
+    if (!error.response) return '无法连接后端，请确认 API 服务已启动'
+  }
+  return fallback
+}
+
+async function loadRolePermissions(): Promise<void> {
+  rolesLoading.value = true
+  rolesError.value = ''
+  try {
+    const response = await http.get<{ roles: RolePermissionRow[] }>('/roles/permissions')
+    roleRows.value = response.data.roles
+  } catch (error) {
+    rolesError.value = errorMessage(error, '权限矩阵加载失败，请稍后重试。')
+  } finally {
+    rolesLoading.value = false
+  }
+}
+
+function roleRow(roleCode: ToggleRoleCode): RolePermissionRow | undefined {
+  return roleRows.value.find((row) => row.roleCode === roleCode)
+}
+
+function isPermissionOn(roleCode: ToggleRoleCode, key: PermissionKey): boolean {
+  return roleRow(roleCode)?.permissions[key] === true
+}
+
+async function togglePermission(roleCode: ToggleRoleCode, key: PermissionKey): Promise<void> {
+  if (!isSuperAdmin.value || savingKey.value !== null) return
+  const row = roleRow(roleCode)
+  if (!row) return
+  const next = !row.permissions[key]
+  savingKey.value = `${roleCode}:${key}`
+  switchError.value = ''
+  try {
+    const response = await http.patch<{ role: RolePermissionRow }>(`/roles/${roleCode}/permissions`, {
+      [key]: next,
+    })
+    const updated = response.data.role
+    const index = roleRows.value.findIndex((item) => item.roleCode === roleCode)
+    if (index >= 0) roleRows.value[index] = updated
+  } catch (error) {
+    switchError.value = errorMessage(error, '权限保存失败，请稍后重试。')
+  } finally {
+    savingKey.value = null
+  }
+}
+
+onMounted(() => {
+  if (isSuperAdmin.value) void loadRolePermissions()
+})
 </script>
 
 <template>
@@ -23,41 +124,123 @@ const allowedCount = computed(() => PROFILE_PERMISSIONS.filter((item) => user.va
         <h1 id="permissions-title">我的权限</h1>
         <p class="page-lead">
           当前账号 <strong>{{ user?.displayName ?? '已登录用户' }}</strong> · {{ user?.roleName ?? '内部成员' }}
-          <code>{{ user?.roleCode ?? '—' }}</code>，共开启 {{ allowedCount }} / {{ PROFILE_PERMISSIONS.length }} 项权限。
+          <code>{{ user?.roleCode ?? '—' }}</code>
+          <template v-if="isSuperAdmin">，可管理一级权限开关；二级权限固定仅超管可用。</template>
+          <template v-else>，共开启 {{ allowedCount }} / {{ PROFILE_PERMISSIONS.length }} 项权限。</template>
         </p>
       </div>
       <RouterLink to="/app/profile" class="back-link">← 返回个人主页</RouterLink>
     </div>
 
-    <div class="permission-overview" aria-label="当前账号权限列表">
-      <component
-        v-for="(item, index) in PROFILE_PERMISSIONS"
-        :key="item.key"
-        :is="item.key === 'canImportSplit' && user?.permissions[item.key] ? RouterLink : 'article'"
-        :to="item.key === 'canImportSplit' && user?.permissions[item.key] ? { name: 'app-data-import' } : undefined"
-        class="permission-card"
-        :class="{
-          'is-on': user?.permissions[item.key],
-          'permission-card--link': item.key === 'canImportSplit' && user?.permissions[item.key],
-        }"
-      >
-        <div class="permission-card-top">
-          <span class="permission-index">{{ String(index + 1).padStart(2, '0') }}</span>
-          <span class="permission-state">{{ user?.permissions[item.key] ? '允许' : '不允许' }}</span>
+    <template v-if="isSuperAdmin">
+      <section v-if="rolesLoading" class="permission-state" role="status">正在读取角色权限矩阵…</section>
+      <section v-else-if="rolesError" class="permission-state permission-state--error" role="alert">
+        <span>{{ rolesError }}</span>
+        <button type="button" class="retry-button" @click="loadRolePermissions">重新加载</button>
+      </section>
+      <p v-else-if="switchError" class="switches-error" role="alert">{{ switchError }}</p>
+    </template>
+
+    <template v-if="!rolesLoading && !rolesError">
+      <section class="permission-group" aria-labelledby="level1-heading">
+        <div class="group-heading">
+          <h2 id="level1-heading">一级权限</h2>
+          <p>{{ level1Hint }}</p>
         </div>
-        <h2>{{ item.title }}</h2>
-        <span v-if="item.key === 'canImportSplit' && user?.permissions[item.key]" class="permission-enter">
-          进入导入与切分 <span aria-hidden="true">→</span>
-        </span>
-        <span v-else-if="item.key === 'canImportSplit'" class="permission-enter permission-enter--muted">仅超管可使用</span>
-      </component>
-    </div>
+        <div class="permission-overview">
+          <article
+            v-for="(item, index) in level1Items"
+            :key="item.key"
+            class="permission-card"
+            :class="{ 'is-on': isSuperAdmin || user?.permissions[item.key], 'permission-card--manage': isSuperAdmin }"
+          >
+            <div class="permission-card-top">
+              <span class="permission-index">{{ String(index + 1).padStart(2, '0') }}</span>
+              <span class="permission-state">{{ isSuperAdmin ? '超管默认开启' : user?.permissions[item.key] ? '允许' : '不允许' }}</span>
+            </div>
+            <h2>{{ item.title }}</h2>
+            <p class="permission-description">{{ item.description }}</p>
+
+            <template v-if="isSuperAdmin">
+              <div class="switch-row" role="group" :aria-label="`${item.title} · 角色开关`">
+                <div class="switch-field">
+                  <span class="switch-label">普通管理员</span>
+                  <button
+                    type="button"
+                    class="switch"
+                    :class="{ 'is-on': isPermissionOn('admin', item.key) }"
+                    role="switch"
+                    :aria-checked="isPermissionOn('admin', item.key)"
+                    :aria-label="`${item.title} · 普通管理员`"
+                    :disabled="savingKey !== null"
+                    @click="togglePermission('admin', item.key)"
+                  >
+                    <span class="switch-thumb" aria-hidden="true" />
+                  </button>
+                </div>
+                <div class="switch-field">
+                  <span class="switch-label">标注员</span>
+                  <button
+                    type="button"
+                    class="switch"
+                    :class="{ 'is-on': isPermissionOn('annotator', item.key) }"
+                    role="switch"
+                    :aria-checked="isPermissionOn('annotator', item.key)"
+                    :aria-label="`${item.title} · 标注员`"
+                    :disabled="savingKey !== null"
+                    @click="togglePermission('annotator', item.key)"
+                  >
+                    <span class="switch-thumb" aria-hidden="true" />
+                  </button>
+                </div>
+              </div>
+              <p class="manage-note">开关分别对应普通管理员（左）与标注员（右）；超级管理员自身始终开启。</p>
+            </template>
+          </article>
+        </div>
+      </section>
+
+      <section class="permission-group" aria-labelledby="level2-heading">
+        <div class="group-heading">
+          <h2 id="level2-heading">二级权限</h2>
+          <p>{{ level2Hint }}</p>
+        </div>
+        <div class="permission-overview">
+          <component
+            :is="card.link ? RouterLink : 'article'"
+            v-for="(card, index) in level2Cards"
+            :key="card.key"
+            :to="card.link ? { name: 'app-data-import' } : undefined"
+            class="permission-card"
+            :class="{
+              'is-on': isSuperAdmin,
+              'permission-card--locked': true,
+              'permission-card--link': card.link,
+            }"
+          >
+            <div class="permission-card-top">
+              <span class="permission-index">{{ String(index + 1).padStart(2, '0') }}</span>
+              <span class="permission-state">仅超级管理员</span>
+            </div>
+            <h2>{{ card.title }}</h2>
+            <p class="permission-description">{{ card.description }}</p>
+            <span v-if="card.link" class="permission-enter">
+              进入导入与切分 <span aria-hidden="true">→</span>
+            </span>
+            <span v-else-if="card.showMutedEnter && !isSuperAdmin" class="permission-enter permission-enter--muted">
+              仅超管可使用
+            </span>
+            <span v-else class="permission-lock-mark">锁定 · 不可修改</span>
+          </component>
+        </div>
+      </section>
+    </template>
 
     <section class="permission-note" aria-label="权限说明">
       <span class="note-mark" aria-hidden="true">i</span>
       <div>
-        <p>权限位来自当前账号的 <strong>role</strong> 表角色设定，个人主页只做展示，不能直接修改权限。</p>
-        <p>“数据导入与切分”在 <code>can_import_split</code> 为允许时可直接点击，进入 CSV 切分计划页；没有该权限时保持只读。</p>
+        <p>权限位来自当前账号的 <strong>role</strong> 表角色设定；一级权限可由超级管理员分别开关给普通管理员与标注员，二级权限固定仅超级管理员可用。</p>
+        <p>通用权限本轮暂未启用；权限变更后，对应账号刷新页面或重新登录即可生效。</p>
       </div>
     </section>
 
@@ -110,7 +293,8 @@ const allowedCount = computed(() => PROFILE_PERMISSIONS.filter((item) => user.va
 }
 
 h1,
-h2 {
+h2,
+h3 {
   margin: 0;
   font-family: var(--serif);
   font-weight: 700;
@@ -152,6 +336,69 @@ h1 {
 
 .back-link:hover {
   border-color: currentColor;
+}
+
+.permission-state {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 18px;
+  padding: 14px 18px;
+  border: 1px solid rgba(70, 104, 91, 0.14);
+  border-radius: 13px;
+  background: rgba(255, 254, 249, 0.88);
+  color: #4f6b5d;
+  font-size: 12.5px;
+}
+
+.permission-state--error {
+  border-color: rgba(190, 92, 74, 0.35);
+  color: #a04b3c;
+}
+
+.retry-button {
+  margin-left: auto;
+  padding: 6px 12px;
+  border: 1px solid rgba(70, 104, 91, 0.22);
+  border-radius: 999px;
+  background: #fffef9;
+  color: #2f5f4a;
+  font: inherit;
+  cursor: pointer;
+}
+
+.switches-error {
+  margin: 0 0 16px;
+  padding: 10px 14px;
+  border: 1px solid rgba(190, 92, 74, 0.3);
+  border-radius: 11px;
+  background: rgba(255, 247, 244, 0.9);
+  color: #a04b3c;
+  font-size: 12px;
+}
+
+.permission-group + .permission-group {
+  margin-top: 26px;
+}
+
+.group-heading {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  margin-bottom: 12px;
+}
+
+.group-heading h2 {
+  font-size: 19px;
+  line-height: 1.4;
+}
+
+.group-heading p {
+  margin: 0;
+  color: #7a8c81;
+  font-size: 11.5px;
+  line-height: 1.7;
 }
 
 .permission-overview {
@@ -198,6 +445,20 @@ h1 {
     rgba(255, 254, 249, 0.94);
 }
 
+.permission-card--locked {
+  background: rgba(251, 251, 247, 0.82);
+  box-shadow: none;
+}
+
+.permission-card--locked.is-on {
+  border-color: rgba(126, 189, 164, 0.26);
+  background: rgba(248, 251, 246, 0.9);
+}
+
+.permission-card--manage {
+  padding-bottom: 16px;
+}
+
 @media (hover: hover) {
   .permission-card:hover {
     transform: translateY(-4px);
@@ -206,6 +467,11 @@ h1 {
     box-shadow:
       0 18px 38px rgba(39, 75, 59, 0.14),
       0 0 0 1px rgba(126, 189, 164, 0.08);
+  }
+
+  .permission-card--locked:hover {
+    transform: translateY(-2px);
+    box-shadow: 0 12px 26px rgba(39, 75, 59, 0.08);
   }
 
   .permission-card:hover::before {
@@ -240,6 +506,8 @@ h1 {
 .permission-state {
   display: inline-flex;
   padding: 3px 9px;
+  margin-bottom: 0;
+  border: 0;
   border-radius: 999px;
   background: rgba(231, 235, 230, 0.9);
   color: #8d9c93;
@@ -252,23 +520,101 @@ h1 {
   color: #34735a;
 }
 
+.permission-card--locked .permission-state {
+  background: rgba(238, 231, 217, 0.86);
+  color: #8b6f45;
+}
+
 .permission-card h2 {
   font-size: 21px;
   line-height: 1.4;
 }
 
-.permission-card p {
+.permission-description {
   margin: 7px 0 0;
   color: #63786c;
   font-size: 12px;
   line-height: 1.8;
 }
 
-.permission-card .permission-code {
-  margin-top: 14px;
-  color: #a1ada5;
+.switch-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px 22px;
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px dashed rgba(70, 104, 91, 0.18);
+}
+
+.switch-field {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.switch-label {
+  color: #4f6658;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: 42px;
+  height: 24px;
+  padding: 3px;
+  border: 1px solid rgba(70, 104, 91, 0.26);
+  border-radius: 999px;
+  background: rgba(225, 229, 224, 0.9);
+  cursor: pointer;
+  transition: background-color 0.18s ease, border-color 0.18s ease;
+}
+
+.switch:disabled {
+  cursor: wait;
+  opacity: 0.62;
+}
+
+.switch.is-on {
+  border-color: rgba(61, 132, 101, 0.55);
+  background: rgba(103, 172, 139, 0.72);
+}
+
+.switch-thumb {
+  display: block;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #fffef9;
+  box-shadow: 0 1px 3px rgba(31, 62, 47, 0.24);
+  transform: translateX(0);
+  transition: transform 0.18s ease;
+}
+
+.switch.is-on .switch-thumb {
+  transform: translateX(18px);
+}
+
+.switch:focus-visible {
+  outline: 2px solid #4f9378;
+  outline-offset: 2px;
+}
+
+.manage-note {
+  margin: 10px 0 0;
+  color: #8b9b91;
+  font-size: 10.5px;
+  line-height: 1.7;
+}
+
+.permission-lock-mark {
+  display: inline-flex;
+  margin-top: 10px;
+  color: #9da9a1;
   font-family: var(--mono);
-  font-size: 9px;
+  font-size: 10px;
   letter-spacing: 0.02em;
 }
 
@@ -312,7 +658,7 @@ h1 {
   display: flex;
   align-items: flex-start;
   gap: 11px;
-  margin-top: 20px;
+  margin-top: 22px;
   padding: 15px 18px;
   border: 1px dashed rgba(70, 104, 91, 0.22);
   border-radius: 13px;
@@ -381,7 +727,10 @@ h1 {
   .permission-card,
   .permission-card::before,
   .permission-index,
-  .permission-state {
+  .permission-state,
+  .switch,
+  .switch-thumb,
+  .permission-enter span {
     transition: none;
   }
 

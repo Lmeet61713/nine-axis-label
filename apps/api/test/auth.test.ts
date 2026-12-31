@@ -77,6 +77,7 @@ describe('开发登录与超管建号', () => {
       canViewProgress: true,
       canViewOthersResults: true,
       canImportSplit: true,
+      visionData: true,
     })
     expect(JSON.stringify(body)).not.toContain('passwordHash')
     const raw = res.headers['set-cookie']

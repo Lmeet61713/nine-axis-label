@@ -44,6 +44,7 @@ type RoleSummary = {
   canViewProgress: boolean
   canViewOthersResults: boolean
   canImportSplit: boolean
+  visionData: boolean
 }
 
 type UserWithRole = {
@@ -65,6 +66,7 @@ function publicUser(user: UserWithRole) {
       canViewProgress: user.role.canViewProgress,
       canViewOthersResults: user.role.canViewOthersResults,
       canImportSplit: user.role.canImportSplit,
+      visionData: user.role.visionData,
     },
   }
 }

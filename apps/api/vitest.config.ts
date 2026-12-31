@@ -10,5 +10,7 @@ export default defineConfig({
   test: {
     environment: 'node',
     include: ['test/**/*.test.ts'],
+    // 权限测试会临时切换 role 表权限位并在结束后恢复，关闭跨文件并行避免与标注/姿态测试互相干扰。
+    fileParallelism: false,
   },
 })

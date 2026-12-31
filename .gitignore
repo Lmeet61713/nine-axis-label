@@ -51,3 +51,8 @@ Thumbs.db
 model_data/video/20261228123025.mp4
 # 18 万行扩容样本约 33MB，仅本地保留，避免仓库膨胀
 model_data/csv/模拟原始数据_60Hz_50分钟_180000行.csv
+
+# 手动切分测试（model_data/split-test）：视频副本与测试输出不入库，保留小型 CSV 样例
+model_data/split-test/video/
+model_data/split-test/video-mixed/
+model_data/split-test/out*/

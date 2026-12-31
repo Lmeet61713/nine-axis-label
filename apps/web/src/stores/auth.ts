@@ -22,6 +22,7 @@ export interface AuthUser {
     canViewProgress: boolean
     canViewOthersResults: boolean
     canImportSplit: boolean
+    visionData: boolean
   }
 }
 

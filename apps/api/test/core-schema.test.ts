@@ -81,7 +81,7 @@ describe('五表最小核心模型', () => {
     ])
   })
 
-  it('role 种子与四项权限矩阵正确', async () => {
+  it('role 种子与权限矩阵正确（二级权限仅超管，vision_data 默认开启）', async () => {
     const roles = await prisma.role.findMany({ orderBy: { roleId: 'asc' } })
     expect(roles).toEqual([
       {
@@ -92,15 +92,17 @@ describe('五表最小核心模型', () => {
         canViewProgress: false,
         canViewOthersResults: false,
         canImportSplit: false,
+        visionData: true,
       },
       {
         roleId: 2,
         roleCode: 'admin',
         roleName: '管理员',
         canLabel: false,
-        canViewProgress: true,
+        canViewProgress: false,
         canViewOthersResults: false,
         canImportSplit: false,
+        visionData: true,
       },
       {
         roleId: 3,
@@ -110,6 +112,7 @@ describe('五表最小核心模型', () => {
         canViewProgress: true,
         canViewOthersResults: true,
         canImportSplit: true,
+        visionData: true,
       },
     ])
   })
