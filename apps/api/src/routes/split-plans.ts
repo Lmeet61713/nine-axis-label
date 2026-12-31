@@ -11,6 +11,7 @@ import { basename, isAbsolute, join, resolve } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import type { FastifyInstance, FastifyReply } from 'fastify'
 import { requirePermission } from '../auth/require-user.ts'
+import { parseSourceFilename } from '../split/groups.ts'
 import {
   ensurePlanDirectory,
   isValidPlanId,
@@ -29,7 +30,14 @@ import {
   startScanJob,
 } from '../split/planRunner.ts'
 import { newPlanId } from '../split/time.ts'
-import { SplitPlanError, type PetSize, type PlanState, type PlanStatus } from '../split/types.ts'
+import {
+  SplitPlanError,
+  WINDOW_SECONDS,
+  WINDOW_SECONDS_MAX,
+  WINDOW_SECONDS_MIN,
+  type PlanState,
+  type PlanStatus,
+} from '../split/types.ts'
 
 class UploadValidationError extends Error {
   code: string
@@ -49,10 +57,12 @@ const STORAGE_CONFLICT_CODES = new Set([
   'PLAN_COMPLETED',
   'NO_WINDOWS',
   'WARNINGS_NOT_ACKNOWLEDGED',
-  'OUTPUT_NOT_EMPTY',
+  'OUTPUT_NOT_MANAGED',
   'OUTPUT_NOT_DIRECTORY',
   'OUTPUT_OVERLAPS_INPUT',
   'OUTPUT_OVERLAPS_PLANS',
+  'OUTPUT_CHANGED',
+  'NOTHING_TO_APPEND',
 ])
 
 function planErrorStatus(error: SplitPlanError): number {
@@ -87,16 +97,20 @@ function requireAbsoluteDir(value: string | undefined, label: string): string {
   return resolve(path)
 }
 
-function parsePetSize(value: string | undefined): PetSize {
-  const normalized = (value ?? 'small').trim()
-  if (normalized !== 'small' && normalized !== 'large') {
-    throw new UploadValidationError('INVALID_PET_SIZE', '体型只能是 small 或 large')
+function parseWindowSeconds(value: string | undefined): number {
+  const raw = (value ?? '').trim()
+  if (raw === '') return WINDOW_SECONDS
+  const parsed = Number(raw)
+  if (!Number.isInteger(parsed) || parsed < WINDOW_SECONDS_MIN || parsed > WINDOW_SECONDS_MAX) {
+    throw new UploadValidationError(
+      'INVALID_WINDOW_SECONDS',
+      `切分窗长只能是 ${WINDOW_SECONDS_MIN}–${WINDOW_SECONDS_MAX} 的整数秒`,
+    )
   }
-  return normalized
+  return parsed
 }
 
-function parsePagination(query: unknown): { page: number; pageSize: number } {
-  const record = (query ?? {}) as Record<string, unknown>
+function parsePagination(query: unknown): { page: number; pageSize: number } {  const record = (query ?? {}) as Record<string, unknown>
   const pageRaw = Number(record.page ?? 1)
   const pageSizeRaw = Number(record.pageSize ?? 50)
   const page = Number.isInteger(pageRaw) && pageRaw > 0 ? pageRaw : 1
@@ -150,7 +164,8 @@ export async function splitPlanRoutes(app: FastifyInstance): Promise<void> {
       }
       const videoDir = requireAbsoluteDir(fields.videoDir, '视频文件夹')
       const outputDir = requireAbsoluteDir(fields.outputDir, '输出文件夹')
-      const petSize = parsePetSize(fields.petSize)
+      const group = parseSourceFilename(uploadedName)
+      const windowSeconds = parseWindowSeconds(fields.windowSeconds)
       await validatePaths(videoDir, outputDir)
       if (await hasBlockingPlan()) {
         return reply.code(409).send({ error: 'SPLIT_BUSY', message: '已有待审或执行中的切分计划，请先处理当前计划' })
@@ -167,7 +182,10 @@ export async function splitPlanRoutes(app: FastifyInstance): Promise<void> {
         originalFilename: uploadedName,
         videoDir,
         outputDir,
-        petSize,
+        petSize: group.size,
+        group,
+        windowSeconds,
+        ignoreMismatchedVideos: (fields.ignoreMismatchedVideos ?? '').trim() === 'true',
         createdBy: viewer.username,
         createdAt: now,
         updatedAt: now,

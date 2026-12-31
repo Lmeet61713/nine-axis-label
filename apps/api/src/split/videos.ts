@@ -2,12 +2,13 @@
  * 模块：视频文件夹扫描与起点识别（CSV 切分计划 · 2026-12-28）
  * 职责：读取顶层视频文件，用 ffprobe 取视频流/时长/creation_time；按 video_starts.csv、文件名 14 位时间、creation_time 的优先级确定起点。
  * 边界：只读源视频；不使用 GPU/不切片；不从视频时长反推起点；视频开始时间精度由文件名/元数据/覆盖文件决定。
- * 关联：split/types.ts、split/time.ts、split/planner.ts。
+ * 关联：split/types.ts、split/time.ts、split/planner.ts、media/ffmpegTools.ts（ffprobe 路径解析）。
  */
 import { spawn } from 'node:child_process'
 import { readdir, readFile, stat } from 'node:fs/promises'
 import { extname, join } from 'node:path'
 import { parse } from 'csv-parse/sync'
+import { ffmpegSetupHint, resolveFfprobe } from '../media/ffmpegTools.ts'
 import { naiveCstMs, parseSingleDateTime } from './time.ts'
 import { SplitPlanError, type VideoInfo, type VideoStartSource } from './types.ts'
 
@@ -84,9 +85,10 @@ function parseCreationTime(value: string | undefined): number | null {
 }
 
 async function probeVideo(filePath: string): Promise<ProbeResult> {
+  const ffprobe = resolveFfprobe()
   let result: { code: number | null; stdout: string; stderr: string }
   try {
-    result = await runProcess('ffprobe', [
+    result = await runProcess(ffprobe, [
       '-v',
       'error',
       '-print_format',
@@ -96,11 +98,13 @@ async function probeVideo(filePath: string): Promise<ProbeResult> {
       filePath,
     ])
   } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error)
+    const missing = (error as NodeJS.ErrnoException)?.code === 'ENOENT'
     return {
       durationMs: 0,
       creationMs: null,
       hasVideo: false,
-      error: `ffprobe 调用失败：${error instanceof Error ? error.message : String(error)}`,
+      error: missing ? `ffprobe 调用失败（${ffprobe}）：${ffmpegSetupHint('ffprobe')}` : `ffprobe 调用失败：${reason}`,
     }
   }
   if (result.code !== 0) {

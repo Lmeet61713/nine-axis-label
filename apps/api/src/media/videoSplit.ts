@@ -2,7 +2,7 @@
  * 模块：离线 MP4 切片与本地落盘（离线数据切分第一版 · 2026-12-23）
  * 职责：校验操作者超管权限、读取 MP4 时长/哈希/源时间戳，按源哈希12位+pet_size+segment_seconds 去重，按 1–10 秒逐段调用 FastAPI GPU 切片服务（NVDEC+NVENC），成功后原子写入 data_video 表。
  * 边界：离线切片编排层（CLI 与 HTTP 导入任务共用）；权限/去重/命名/落盘/data_video 写库在 Fastify；ffmpeg GPU 编码由 services/inference FastAPI 完成；不修改原视频，不写旧 data。
- * 关联：scripts/import-video.ts、HTTP video-imports 路由、services/inference/main.py、prisma data_video；切分命名 small|large_{hash12}_{源时间}_{序号4}.mp4。
+ * 关联：scripts/import-video.ts、HTTP video-imports 路由、services/inference/main.py、media/ffmpegTools.ts（ffprobe 路径解析）、prisma data_video；切分命名 small|large_{hash12}_{源时间}_{序号4}.mp4。
  */
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -12,6 +12,7 @@ import { basename, extname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { loadEnv } from '../config/env.ts'
 import { prisma } from '../db/prisma.ts'
+import { ffmpegSetupHint, resolveFfprobe } from './ffmpegTools.ts'
 
 export type PetSize = 'small' | 'large'
 export type TimestampSource = 'filename' | 'override' | 'mtime'
@@ -231,7 +232,16 @@ export async function sha256File(filePath: string): Promise<string> {
 }
 
 async function probeVideo(filePath: string): Promise<ProbeResult> {
-  const result = await runProcess('ffprobe', ['-v', 'error', '-print_format', 'json', '-show_format', '-show_streams', filePath])
+  const ffprobe = resolveFfprobe()
+  let result: { stdout: string; stderr: string }
+  try {
+    result = await runProcess(ffprobe, ['-v', 'error', '-print_format', 'json', '-show_format', '-show_streams', filePath])
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
+      throw new VideoSplitError('FFPROBE_NOT_FOUND', `ffprobe 不可用（${ffprobe}）。${ffmpegSetupHint('ffprobe')}`)
+    }
+    throw error
+  }
   let parsed: { format?: { duration?: string }; streams?: { codec_type?: string; width?: number; height?: number; duration?: string }[] }
   try {
     parsed = JSON.parse(result.stdout) as typeof parsed
@@ -256,7 +266,7 @@ async function probeVideo(filePath: string): Promise<ProbeResult> {
  * 调用 FastAPI GPU 切片服务（NVDEC/NVENC）完成单个片段编码；本函数不做本地 CPU 回退。
  * 超时 315s：FastAPI 内部单段超时 300s，留出网络与序列化余量。
  */
-async function sliceClip(gpuSplitUrl: string, inputFile: string, outputFile: string, startSeconds: number, durationSeconds: number): Promise<void> {
+export async function sliceClip(gpuSplitUrl: string, inputFile: string, outputFile: string, startSeconds: number, durationSeconds: number): Promise<void> {
   let response: Response
   try {
     response = await fetch(`${gpuSplitUrl.replace(/\/+$/, '')}/api/split-clip`, {

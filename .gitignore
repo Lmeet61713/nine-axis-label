@@ -1,6 +1,11 @@
 # dependencies
 node_modules/
 .pnpm-store/
+.pnpm-store2/
+
+# 本地部署依赖与运行期数据（便携 PostgreSQL/ffmpeg/uv、数据库集群、上传与切片产物，不入库）
+tools/
+runtime-data/
 
 # builds and caches
 dist/
@@ -44,3 +49,5 @@ Thumbs.db
 !model_data/**
 # 超过 GitHub 100MiB 单文件限制，仅保留本地
 model_data/video/20261228123025.mp4
+# 18 万行扩容样本约 33MB，仅本地保留，避免仓库膨胀
+model_data/csv/模拟原始数据_60Hz_50分钟_180000行.csv

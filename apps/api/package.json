@@ -11,6 +11,8 @@
     "start": "node dist/server.js",
     "seed:dev": "tsx src/scripts/seed-dev-accounts.ts",
     "video:split": "tsx src/scripts/import-video.ts",
+    "clip:backfill": "tsx src/scripts/backfill-pose-clips.ts",
+    "poster:backfill": "tsx src/scripts/backfill-pose-posters.ts",
     "typecheck": "prisma generate && tsc -p tsconfig.json --noEmit",
     "test": "prisma generate && vitest run"
   },

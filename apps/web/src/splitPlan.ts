@@ -70,6 +70,23 @@ export interface SplitRejection {
   rowEnd: number | null
   detail: string
 }
+  
+export interface SplitPlanGroup {
+  name: string
+  pet: string
+  size: SplitPetSize
+}
+
+export interface SplitPlanAppendInfo {
+  groupDir: string
+  existingWindows: number
+  existingLastEndMs: number | null
+  timeDeltaSeconds: number | null
+  skippedExistingWindows: number
+  newWindows: number
+  nextWinId: number
+  windowsSha256: string
+}
 
 export interface SplitPlanCounts {
   candidateWindows: number
@@ -79,6 +96,7 @@ export interface SplitPlanCounts {
   rejectedLt100: number
   rejectedNoVideo: number
   rowsInRejectedWindows: number
+  skippedExistingWindows?: number
 }
 
 export interface SplitPlanDocument {
@@ -97,6 +115,8 @@ export interface SplitPlanDocument {
   windowCount: number
   windowsSha256: string
   planHash: string
+  group?: SplitPlanGroup
+  append?: SplitPlanAppendInfo
 }
 
 export interface SplitPlanProgress {
@@ -118,6 +138,9 @@ export interface SplitPlanResult {
   dataVideoCount: number
   outputDir: string
   completedAt: string
+  groupName?: string
+  groupDir?: string
+  skippedWindows?: number
 }
 
 export interface SplitPlanState {
@@ -134,6 +157,7 @@ export interface SplitPlanState {
   progress: SplitPlanProgress | null
   error: SplitPlanError | null
   result: SplitPlanResult | null
+  group?: SplitPlanGroup
 }
 
 export interface SplitPublicPlan extends SplitPlanState {

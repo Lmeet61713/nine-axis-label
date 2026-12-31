@@ -21,7 +21,13 @@ export interface PoseClipItem {
   endSeconds: number
   segmentSeconds: number
   petSize: PosePetSize
+  /** false = 逻辑窗口（源视频 + 偏移播放），true = 已物理切片。 */
+  materialized: boolean
+  /** 兼容字段：服务端已按窗口抽片，前端不再用它做偏移播放。 */
+  offsetSeconds: number
   playUrl: string
+  /** 窗口首帧海报地址（posters/win_XXXXXX.jpg），用于快速连点时先显示静态首帧。 */
+  posterUrl: string
 }
 
 export interface PoseClipsResponse {

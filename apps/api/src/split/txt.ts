@@ -13,8 +13,8 @@ export function txtFileName(winId: number): string {
   return `win_${String(winId).padStart(6, '0')}.txt`
 }
 
-/** 生成单个窗口的 txt；updatedMs 可注入以便测试。 */
-export function renderTxt(window: WindowRecord, updatedMs = Date.now()): string {
+/** 生成单个窗口的 txt；boundaryClass 为窗口槽位（60×N），updatedMs 可注入以便测试。 */
+export function renderTxt(window: WindowRecord, boundaryClass = NOMINAL_SLOTS, updatedMs = Date.now()): string {
   const lines = [
     `win_id=${window.winId}`,
     `video_name=${window.videoName}`,
@@ -34,7 +34,7 @@ export function renderTxt(window: WindowRecord, updatedMs = Date.now()): string 
     'has_label=0',
     'partial=0',
     'has_boundary=0',
-    `boundary_class=${NOMINAL_SLOTS}`,
+    `boundary_class=${boundaryClass}`,
     ...LABELS.map((label) => `p_${label}=0.0000`),
     `updated=${formatCstSeconds(updatedMs)}`,
   ]

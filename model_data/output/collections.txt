@@ -1,0 +1,3 @@
+# nine-axis split collections v1
+# group|pet|size|windows|last_win|last_t_end|updated_at
+qiqi_large|qiqi|large|89|win_000088|2026-12-28 12:33:22.000|2026-12-29 16:17:37.895

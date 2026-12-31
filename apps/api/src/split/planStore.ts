@@ -8,6 +8,8 @@ import { createHash, randomBytes } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { assertManagedOutputRoot } from './groups.ts'
 import {
   SplitPlanError,
   type PlanDocument,
@@ -16,7 +18,11 @@ import {
   type WindowRecord,
 } from './types.ts'
 
-const DEFAULT_PLAN_ROOT = 'D:\\nine-axis-label-data\\split-plans'
+/**
+ * 默认计划目录：仓库根下 runtime-data/split-plans（本文件位于 apps/api/src/split，向上四级到仓库根）。
+ * 跨环境部署时不再依赖某台机器的 D:\nine-axis-label-data；需要时用环境变量 SPLIT_PLAN_ROOT 覆盖。
+ */
+const DEFAULT_PLAN_ROOT = fileURLToPath(new URL('../../../../runtime-data/split-plans', import.meta.url))
 const PLAN_ID_RE = /^sp-\d{14}-[0-9a-f]{8}$/
 
 export function getPlanRoot(): string {
@@ -208,21 +214,7 @@ export function assertSafeOutputPath(videoDir: string, outputDir: string): void 
   }
 }
 
-/** 输出目录已存在时必须为空目录；不存在时允许，由执行阶段创建。 */
-export async function assertOutputDirectoryEmpty(outputDir: string): Promise<void> {
-  let outputStat
-  try {
-    outputStat = await stat(outputDir)
-  } catch {
-    return
-  }
-  if (!outputStat.isDirectory()) throw new SplitPlanError('OUTPUT_NOT_DIRECTORY', '输出路径已存在但不是文件夹')
-  const entries = await readdir(outputDir)
-  if (entries.length > 0) {
-    throw new SplitPlanError('OUTPUT_NOT_EMPTY', '输出文件夹必须为空；不能用混合目录覆盖已有内容')
-  }
-}
-
+/** 输出根允许已存在，但必须是本系统生成的组目录结构（见 groups.assertManagedOutputRoot）。 */
 export async function validatePaths(videoDir: string, outputDir: string): Promise<void> {
   if (!isAbsolute(videoDir)) throw new SplitPlanError('INVALID_VIDEO_DIR', '视频文件夹必须是绝对路径')
   let videoStat
@@ -233,5 +225,5 @@ export async function validatePaths(videoDir: string, outputDir: string): Promis
   }
   if (!videoStat.isDirectory()) throw new SplitPlanError('VIDEO_DIR_NOT_DIRECTORY', '视频路径不是文件夹')
   assertSafeOutputPath(resolve(videoDir), resolve(outputDir))
-  await assertOutputDirectoryEmpty(resolve(outputDir))
+  await assertManagedOutputRoot(resolve(outputDir))
 }

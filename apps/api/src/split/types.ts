@@ -13,10 +13,28 @@ export type VideoStartSource = 'video_starts' | 'filename' | 'creation_time' | '
 
 export const WINDOW_SECONDS = 2
 export const WINDOW_MS = WINDOW_SECONDS * 1000
+export const WINDOW_SECONDS_MIN = 1
+export const WINDOW_SECONDS_MAX = 10
 export const ROWS_PER_SECOND = 60
 export const NOMINAL_SLOTS = WINDOW_SECONDS * ROWS_PER_SECOND
 export const MIN_VALID_ROWS = 100
 export const MAX_WARNING_EXAMPLES = 40
+
+export interface WindowGeometry {
+  windowMs: number
+  slotCount: number
+  minValidRows: number
+}
+
+/** 按秒数换算窗口几何：槽位 = 60×N，最少有效行按 100/120 的同一比例向上取整（N=2 时仍为 100）。 */
+export function windowGeometry(windowSeconds = WINDOW_SECONDS): WindowGeometry {
+  const slotCount = windowSeconds * ROWS_PER_SECOND
+  return {
+    windowMs: windowSeconds * 1000,
+    slotCount,
+    minValidRows: Math.ceil((slotCount * MIN_VALID_ROWS) / NOMINAL_SLOTS),
+  }
+}
 
 export class SplitPlanError extends Error {
   code: string
@@ -100,6 +118,8 @@ export interface PlanCounts {
   rejectedLt100: number
   rejectedNoVideo: number
   rowsInRejectedWindows: number
+  /** 与组内已有窗口重复（起点相同或区间相交）被跳过的窗口数。 */
+  skippedExistingWindows?: number
 }
 
 export interface PlanSourceInfo {
@@ -122,6 +142,26 @@ export interface PlanParams {
   petSize: PetSize
 }
 
+/** 组信息：来自 CSV 文件名的 {宠物名}_{体型}。 */
+export interface PlanGroupInfo {
+  name: string
+  pet: string
+  size: PetSize
+}
+
+/** 追加信息：组内已有窗口快照 + 本次去重结果，供审阅展示与执行期一致性校验。 */
+export interface PlanAppendInfo {
+  groupDir: string
+  existingWindows: number
+  existingLastEndMs: number | null
+  timeDeltaSeconds: number | null
+  skippedExistingWindows: number
+  newWindows: number
+  nextWinId: number
+  /** 组内已有窗口的 windowsSha；执行前比对，发现目录被改动则要求重扫。 */
+  windowsSha256: string
+}
+
 export interface PlanDocument {
   schemaVersion: 1
   planId: string
@@ -138,6 +178,9 @@ export interface PlanDocument {
   windowCount: number
   windowsSha256: string
   planHash: string
+  /** 旧计划没有组与追加信息（文件层分组之前生成）。 */
+  group?: PlanGroupInfo
+  append?: PlanAppendInfo
 }
 
 export type PlanDocumentWithoutHash = Omit<PlanDocument, 'planHash'>
@@ -161,6 +204,9 @@ export interface PlanResult {
   dataVideoCount: number
   outputDir: string
   completedAt: string
+  groupName?: string
+  groupDir?: string
+  skippedWindows?: number
 }
 
 export interface PlanState {
@@ -171,12 +217,17 @@ export interface PlanState {
   videoDir: string
   outputDir: string
   petSize: PetSize
+  /** 切分窗口秒数（1–10）；旧计划缺省按 2 秒。 */
+  windowSeconds?: number
   createdBy: string
   createdAt: string
   updatedAt: string
   progress: PlanProgress | null
   error: PlanError | null
   result: PlanResult | null
+  group?: PlanGroupInfo
+  /** 用户选择自动跳过文件名与组不一致的视频；缺省（旧计划）按严格失败处理。 */
+  ignoreMismatchedVideos?: boolean
 }
 
 export interface PublicPlan extends PlanState {

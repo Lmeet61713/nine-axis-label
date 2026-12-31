@@ -1,12 +1,12 @@
 <!--
   模块：姿态标注视频预览页（/app/pose，姿态标注预览 · 2026-12-27）
-  职责：读取 /api/pose/clips 的实验切片，按 (segmentSeconds, petSize) 切分方案分组；以原生 video 渲染当前片段，支持上一段/下一段、加载/空/错误态与重试。
-  边界：只读 data_video 预览；不读 data、不写标注结果、不做标签选择/提交、不按角色分叉、不接入正式任务分配；三角色登录后看到同一页面。
+  职责：读取 /api/pose/clips 的窗口，按 (segmentSeconds, petSize) 切分方案分组；三路 video 轮换——一路显示当前窗口，另两路提前载入并解码下一段与下下段，点击“下一段”只做切换；预热未命中时立刻切到目标槽并显示 poster 首帧（静态图），视频 ready 后开播；支持上一段/下一段、加载/空/错误态与重试。
+  边界：只读窗口预览；每次只持有当前与后两段三片（不加载、不缓存完整源视频）；不读 data、不写标注结果、不做标签选择/提交、不按角色分叉、不接入正式任务分配；三角色登录后看到同一页面。
   关联：poseClips.ts、router/index.ts、apps/api/src/routes/pose-clips.ts；ADR-0014。
 -->
 <script setup lang="ts">
 import axios from 'axios'
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, type ComponentPublicInstance } from 'vue'
 import { RouterLink } from 'vue-router'
 import { http } from '../api/http'
 import {
@@ -26,11 +26,30 @@ const groupLoading = ref(false)
 const groupError = ref('')
 const videoLoading = ref(false)
 const videoError = ref('')
-const videoElement = ref<HTMLVideoElement | null>(null)
-const mediaAttempt = ref(0)
+/** 三路 video 轮换：一路显示当前窗口，另两路提前预热下一段与下下段（快速连点两下也能命中）。 */
+const SLOT_COUNT = 3
+const WARM_AHEAD = 2
+const slotSrc = ref<string[]>(['', '', ''])
+const slotPoster = ref<string[]>(['', '', ''])
+const slotReady = ref<boolean[]>([false, false, false])
+const activeSlot = ref(0)
+const pendingSlot = ref<number | null>(null)
+const loadingSlot = ref<number | null>(null)
+const lastSwitchMs = ref<number | null>(null)
+const slotVideoEls: (HTMLVideoElement | null)[] = [null, null, null]
+
+function setSlotElement(index: number, el: Element | ComponentPublicInstance | null): void {
+  slotVideoEls[index] = el instanceof HTMLVideoElement ? el : null
+}
 
 let listRequestId = 0
 let disposed = false
+let switchStartedAt = 0
+const switchSamples: { videoId: number; ms: number; warmed: boolean }[] = []
+
+function slotElements(): (HTMLVideoElement | null)[] {
+  return slotVideoEls
+}
 
 const selectedGroup = computed(() => groups.value.find((group) => group.key === selectedKey.value) ?? null)
 const currentClip = computed(() => clips.value[currentIndex.value] ?? null)
@@ -64,16 +83,22 @@ function errorMessage(error: unknown, fallback: string): string {
   return fallback
 }
 
-function pauseCurrentVideo(): void {
-  videoElement.value?.pause()
+function pauseAllVideos(): void {
+  for (const element of slotVideoEls) element?.pause()
 }
 
 function resetClipView(): void {
-  pauseCurrentVideo()
+  pauseAllVideos()
   clips.value = []
   currentIndex.value = 0
   videoLoading.value = false
   videoError.value = ''
+  pendingSlot.value = null
+  loadingSlot.value = null
+  slotSrc.value = ['', '', '']
+  slotPoster.value = ['', '', '']
+  slotReady.value = [false, false, false]
+  activeSlot.value = 0
 }
 
 function applyResponse(data: PoseClipsResponse): void {
@@ -83,7 +108,21 @@ function applyResponse(data: PoseClipsResponse): void {
   currentIndex.value = 0
   groupError.value = ''
   videoError.value = ''
-  videoLoading.value = data.items.length > 0
+  const first = data.items[0]
+  if (!first) {
+    videoLoading.value = false
+    slotSrc.value = ['', '', '']
+    slotPoster.value = ['', '', '']
+    slotReady.value = [false, false, false]
+    return
+  }
+  activeSlot.value = 0
+  pendingSlot.value = 0
+  loadingSlot.value = 0
+  slotReady.value = [false, false, false]
+  slotSrc.value = [first.playUrl, data.items[1]?.playUrl ?? '', data.items[2]?.playUrl ?? '']
+  slotPoster.value = [first.posterUrl, data.items[1]?.posterUrl ?? '', data.items[2]?.posterUrl ?? '']
+  videoLoading.value = true
 }
 
 async function loadInitial(): Promise<void> {
@@ -140,30 +179,158 @@ function moveClip(offset: -1 | 1): void {
   if (groupLoading.value || clips.value.length === 0) return
   const nextIndex = currentIndex.value + offset
   if (nextIndex < 0 || nextIndex >= clips.value.length) return
-  pauseCurrentVideo()
+  switchStartedAt = performance.now()
+  lastSwitchMs.value = null
   currentIndex.value = nextIndex
+  activateClip(nextIndex)
+}
+
+/** 切换目标片段：命中预热槽就直接对调；未命中则立刻把这个槽切到前台（显示首帧海报），视频 ready 后再开播。 */
+function activateClip(index: number): void {
+  const clip = clips.value[index]
+  if (!clip) return
   videoError.value = ''
+  const warmSlot = slotSrc.value.findIndex(
+    (src, i) => src === clip.playUrl && slotReady.value[i] === true,
+  )
+  if (warmSlot >= 0) {
+    slotPoster.value[warmSlot] = clip.posterUrl
+    swapToSlot(warmSlot, clip, true)
+    return
+  }
+  // 未命中：该片段若已在某个非当前槽预热加载中则复用它，否则挑一个空闲槽。
+  let slot = slotSrc.value.findIndex((src, i) => i !== activeSlot.value && src === clip.playUrl)
+  if (slot < 0) slot = pickFreeSlot()
+  pendingSlot.value = slot
+  loadingSlot.value = slot
   videoLoading.value = true
+  if (slotSrc.value[slot] !== clip.playUrl) {
+    slotReady.value[slot] = false
+    slotSrc.value[slot] = clip.playUrl
+  }
+  slotPoster.value[slot] = clip.posterUrl
+  showSlotNow(slot)
+  warmPoster(clip.posterUrl)
+}
+
+/** 选一个非当前槽：优先当前未在加载中的那个。 */
+function pickFreeSlot(): number {
+  for (let offset = 1; offset < SLOT_COUNT; offset += 1) {
+    const candidate = (activeSlot.value + offset) % SLOT_COUNT
+    if (candidate !== pendingSlot.value) return candidate
+  }
+  return (activeSlot.value + 1) % SLOT_COUNT
+}
+
+/** 只切换显示槽（不播放）：让该槽的 poster 首帧立即出现。 */
+function showSlotNow(slot: number): void {
+  const previous = activeSlot.value
+  if (previous === slot) return
+  activeSlot.value = slot
+  slotElements()[previous]?.pause()
+}
+
+/** 把海报图拉进浏览器缓存，保证点击时 poster 立即出现。 */
+function warmPoster(url: string): void {
+  if (!url) return
+  const image = new Image()
+  image.src = url
+}
+
+function swapToSlot(slot: number, clip: PoseClipItem, warmed: boolean): void {
+  const previous = activeSlot.value
+  activeSlot.value = slot
+  pendingSlot.value = null
+  loadingSlot.value = null
+  videoLoading.value = false
+  videoError.value = ''
+  const elements = slotElements()
+  elements[slot]?.play().catch(() => undefined)
+  if (previous !== slot) elements[previous]?.pause()
+  // 计时到“下一帧真正绘制出来”为止：只切 visibility 是亚毫秒级，但用户看到画面要等合成器出一帧。
+  requestAnimationFrame(() => {
+    requestAnimationFrame(() => {
+      recordSwitch(clip, warmed)
+    })
+  })
+  warmNextClip()
+}
+
+function recordSwitch(clip: PoseClipItem, warmed: boolean): void {
+  if (switchStartedAt <= 0) return
+  const ms = Math.round(performance.now() - switchStartedAt)
+  lastSwitchMs.value = ms
+  switchSamples.push({ videoId: clip.videoId, ms, warmed })
+  if (switchSamples.length > 50) switchSamples.shift()
+  ;(window as unknown as { __poseMetrics?: typeof switchSamples }).__poseMetrics = switchSamples
+  if (import.meta.env.DEV) {
+    console.info(
+      `[pose] 窗口 ${clip.videoId} ${warmed ? '预热命中' : '现场加载'} 点击到可播放 ${ms}ms（已记录 ${switchSamples.length} 次）`,
+    )
+  }
+}
+
+/** 把后面两段装进空闲槽预热（下载并解码首帧）；不播放，不影响正在看的一段。 */
+function warmNextClip(): void {
+  const used = new Set<number>([activeSlot.value])
+  for (let ahead = 1; ahead <= WARM_AHEAD; ahead += 1) {
+    const clip = clips.value[currentIndex.value + ahead]
+    if (!clip) continue
+    const existing = slotSrc.value.findIndex((src, i) => i !== activeSlot.value && src === clip.playUrl)
+    if (existing >= 0) {
+      used.add(existing)
+      slotPoster.value[existing] = clip.posterUrl
+      continue
+    }
+    let slot = -1
+    for (let offset = 1; offset < SLOT_COUNT; offset += 1) {
+      const candidate = (activeSlot.value + offset) % SLOT_COUNT
+      if (used.has(candidate)) continue
+      slot = candidate
+      break
+    }
+    if (slot < 0) continue
+    used.add(slot)
+    slotReady.value[slot] = false
+    slotSrc.value[slot] = clip.playUrl
+    slotPoster.value[slot] = clip.posterUrl
+    warmPoster(clip.posterUrl)
+  }
 }
 
 function retryVideo(): void {
-  if (!currentClip.value) return
+  const clip = currentClip.value
+  if (!clip) return
   videoError.value = ''
   videoLoading.value = true
-  mediaAttempt.value += 1
+  const slot = activeSlot.value
+  pendingSlot.value = slot
+  loadingSlot.value = slot
+  slotReady.value[slot] = false
+  slotSrc.value[slot] = ''
+  void nextTick(() => {
+    const separator = clip.playUrl.includes('?') ? '&' : '?'
+    slotSrc.value[slot] = `${clip.playUrl}${separator}retry=${Date.now()}`
+  })
 }
 
-function handleVideoLoadStart(): void {
-  videoLoading.value = true
+function handleSlotLoadStart(slot: number): void {
+  slotReady.value[slot] = false
+  if (loadingSlot.value === slot) videoLoading.value = true
 }
 
-function handleVideoReady(): void {
+function handleSlotReady(slot: number): void {
+  slotReady.value[slot] = true
+  if (pendingSlot.value !== slot) return
+  const clip = clips.value[currentIndex.value]
+  if (clip) swapToSlot(slot, clip, false)
+}
+
+function handleSlotError(slot: number): void {
+  if (pendingSlot.value !== slot && slot !== activeSlot.value) return
   videoLoading.value = false
-  videoError.value = ''
-}
-
-function handleVideoError(): void {
-  videoLoading.value = false
+  pendingSlot.value = null
+  loadingSlot.value = null
   videoError.value = '该片段暂时无法播放，请重试或切换下一段。'
 }
 
@@ -174,7 +341,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   disposed = true
   listRequestId += 1
-  pauseCurrentVideo()
+  pauseAllVideos()
 })
 </script>
 
@@ -213,7 +380,7 @@ onBeforeUnmount(() => {
       <span class="state-symbol" aria-hidden="true">∅</span>
       <p class="state-kicker">NO CLIPS YET</p>
       <h2>还没有可预览的切片</h2>
-      <p>当前这里只展示已生成的实体切片。CSV 文本切分阶段只输出 txt 和窗口引用，不生成切片文件，因此不会出现在这里。</p>
+      <p>先到“数据导入与切分”完成一次 CSV 切分并执行；完成后这里会按“窗长 · 体型”分组展示窗口，点击即可播放对应视频区间。</p>
     </section>
 
     <template v-else>
@@ -268,27 +435,32 @@ onBeforeUnmount(() => {
 
           <div class="player-stage" role="region" aria-label="姿态视频播放器">
             <video
-              :key="`${currentClip.videoId}-${mediaAttempt}`"
-              ref="videoElement"
+              v-for="slotNo in SLOT_COUNT"
+              :key="slotNo"
+              :ref="(el) => setSlotElement(slotNo - 1, el)"
               class="player-video"
-              :src="currentClip.playUrl"
+              :class="{ 'player-video--inactive': activeSlot !== slotNo - 1 }"
+              :src="slotSrc[slotNo - 1] || undefined"
+              :poster="slotPoster[slotNo - 1] || undefined"
               controls
-              autoplay
               muted
               loop
               playsinline
               preload="auto"
-              :aria-label="`${currentClip.rawVideo} ${timeRangeText(currentClip)} 姿态视频预览`"
-              @loadstart="handleVideoLoadStart"
-              @loadeddata="handleVideoReady"
-              @error="handleVideoError"
+              :aria-hidden="activeSlot !== slotNo - 1"
+              :aria-label="`${currentClip.rawVideo} ${timeRangeText(currentClip)} 姿态视频预览（缓冲 ${slotNo}）`"
+              @loadstart="handleSlotLoadStart(slotNo - 1)"
+              @loadeddata="handleSlotReady(slotNo - 1)"
+              @error="handleSlotError(slotNo - 1)"
             >
               当前浏览器不支持 HTML5 视频播放。
             </video>
 
-            <div v-if="videoLoading && !videoError" class="video-overlay" role="status" aria-live="polite">
-              <span class="spinner spinner--light" aria-hidden="true" />
-              <span>正在载入视频…</span>
+            <div v-if="videoLoading && !videoError" class="video-overlay video-overlay--loading" role="status" aria-live="polite">
+              <span class="loading-chip">
+                <span class="spinner spinner--light" aria-hidden="true" />
+                <span>正在载入视频…</span>
+              </span>
             </div>
 
             <div v-if="videoError" class="video-overlay video-overlay--error" role="alert">
@@ -338,6 +510,10 @@ onBeforeUnmount(() => {
             <div>
               <dt>时间区间</dt>
               <dd>{{ timeRangeText(currentClip) }}</dd>
+            </div>
+            <div v-if="lastSwitchMs !== null">
+              <dt>切换耗时</dt>
+              <dd>{{ lastSwitchMs }} ms</dd>
             </div>
             <div>
               <dt>切分时长</dt>
@@ -729,11 +905,18 @@ h1 {
 }
 
 .player-video {
+  position: absolute;
+  inset: 0;
   display: block;
   width: 100%;
   height: 100%;
   background: #0b1713;
   object-fit: contain;
+}
+
+/* 隐藏的一路只做预加载：保留渲染能力（不用 display:none），否则浏览器会停掉解码。 */
+.player-video--inactive {
+  visibility: hidden;
 }
 
 .video-overlay {
@@ -757,6 +940,27 @@ h1 {
   background:
     radial-gradient(ellipse at 50% 35%, rgba(116, 66, 48, 0.4), transparent 70%),
     rgba(18, 22, 18, 0.9);
+}
+
+/* 载入中不遮住 poster 首帧：只在底部浮一枚状态胶囊，快速连点时先看到静态首帧。 */
+.video-overlay--loading {
+  justify-content: flex-end;
+  padding: 0 0 16px;
+  background: transparent;
+  backdrop-filter: none;
+  pointer-events: none;
+}
+
+.loading-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: rgba(8, 20, 15, 0.72);
+  color: rgba(247, 243, 232, 0.9);
+  font-size: 12px;
+  letter-spacing: 0.02em;
 }
 
 .overlay-sign {

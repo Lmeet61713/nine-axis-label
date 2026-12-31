@@ -1,7 +1,7 @@
 <!--
   模块：CSV 切分计划页（/app/data/import，CSV 切分计划 · 2026-12-28）
   职责：仅 can_import_split 用户可用；上传 CSV、指定视频文件夹与输出文件夹，异步扫描生成计划，在同一页审阅并确认执行，最后显示 txt/data_pose/data_video 结果。
-  边界：本页不写文件/数据库，全部通过 /api/split-plans；只读展示计划与窗口；固定 2 秒窗；不渲染视频、不提供实体切片。
+  边界：本页不写文件/数据库，全部通过 /api/split-plans；只读展示计划与窗口；窗长 1–10 秒可选；不渲染视频、不提供实体切片。
   关联：router/index.ts、profilePermissions.ts、views/AppPermissionsView.vue、AppPoseView.vue、splitPlan.ts、apps/api/src/routes/split-plans.ts。
 -->
 <script setup lang="ts">
@@ -31,7 +31,21 @@ const selectedFile = ref<File | null>(null)
 const fileInput = ref<HTMLInputElement | null>(null)
 const videoDir = ref('')
 const outputDir = ref('')
-const petSize = ref<SplitPetSize>('small')
+const windowSeconds = ref(2)
+const slotCount = computed(() => windowSeconds.value * 60)
+const minValidRows = computed(() => Math.ceil((slotCount.value * 100) / 120))
+const ignoreMismatchedVideos = ref(true)
+// 仅本页发起/确认过的计划才允许展示 completed 结果；重新登录或刷新时不回显上次完成结果。
+const allowCompleted = ref(false)
+
+// 与后端 parseSourceFilename 保持一致的命名规范：{宠物名}_{small|large}_{14位时间}.csv
+const SOURCE_NAME_RE = /^([A-Za-z][A-Za-z0-9_-]{0,31})_(small|large)_(20\d{12})(?:_[A-Za-z0-9]+)?\.csv$/i
+const groupPreview = computed(() => {
+  const match = SOURCE_NAME_RE.exec(selectedFile.value?.name.trim() ?? '')
+  if (!match) return null
+  const size = (match[2] ?? '').toLowerCase() as SplitPetSize
+  return { pet: match[1] ?? '', size, name: `${match[1]}_${size}` }
+})
 
 const windows = ref<SplitWindow[]>([])
 const windowsTotal = ref(0)
@@ -130,6 +144,7 @@ function fileChanged(event: Event): void {
 
 function startNewSplit(): void {
   stopPolling()
+  allowCompleted.value = false
   showNewForm.value = true
   actionError.value = ''
   pollError.value = ''
@@ -216,7 +231,14 @@ async function loadCurrent(): Promise<void> {
   loadError.value = ''
   try {
     const response = await http.get<{ plan: SplitPublicPlan | null }>('/split-plans/current')
-    applyPlan(response.data.plan)
+    const plan = response.data.plan
+    if (plan && plan.status === 'completed' && !allowCompleted.value) {
+      // 刷新/重新登录后不再停留上一次完成的结果，直接回到表单。
+      applyPlan(null)
+      showNewForm.value = true
+      return
+    }
+    applyPlan(plan)
   } catch (error) {
     loadError.value = errorMessage(error, '读取当前切分计划失败')
   } finally {
@@ -263,6 +285,10 @@ async function submit(): Promise<void> {
     formError.value = '只接受 .csv 文件。'
     return
   }
+  if (!groupPreview.value) {
+    formError.value = 'CSV 文件名必须为 {宠物名}_{small|large}_{14位时间}.csv，例如 qiqi_large_20261228123022.csv。'
+    return
+  }
   if (!isAbsoluteServerPath(videoDir.value)) {
     formError.value = '视频文件夹请填写服务器上的绝对路径。'
     return
@@ -276,9 +302,11 @@ async function submit(): Promise<void> {
     const data = new FormData()
     data.append('videoDir', videoDir.value.trim())
     data.append('outputDir', outputDir.value.trim())
-    data.append('petSize', petSize.value)
+    data.append('windowSeconds', String(windowSeconds.value))
+    data.append('ignoreMismatchedVideos', ignoreMismatchedVideos.value ? 'true' : 'false')
     data.append('file', selectedFile.value, selectedFile.value.name)
     const response = await http.post<{ planId: string; status: string }>('/split-plans', data, { timeout: 0 })
+    allowCompleted.value = true
     showNewForm.value = false
     acknowledged.value = false
     windows.value = []
@@ -356,7 +384,7 @@ onBeforeUnmount(() => stopPolling())
         <p class="eyebrow"><span class="eyebrow-dot" aria-hidden="true" />CSV SPLIT PLAN · CSV 切分计划</p>
         <h1 id="split-title">CSV 切分计划</h1>
         <p class="page-lead">
-          上传 CSV，扫描视频文件夹，生成 2 秒窗口计划；审阅确认后只输出桌面兼容 txt，并将窗口写入 data_pose、data_video。仅超级管理员可用。
+          上传 CSV，扫描视频文件夹，按所选窗长（1–10 秒）生成窗口计划；审阅确认后只输出桌面兼容 txt，并将窗口写入 data_pose、data_video。仅超级管理员可用。
         </p>
       </div>
       <div class="heading-links">
@@ -390,7 +418,7 @@ onBeforeUnmount(() => stopPolling())
             <p class="panel-index">01 · 输入 CSV 与文件夹</p>
             <h2>扫描生成切分计划</h2>
           </div>
-          <span class="fixed-window">固定 2 秒窗</span>
+          <span class="fixed-window">{{ windowSeconds }} 秒窗</span>
         </div>
 
         <label class="file-drop" for="split-csv-file">
@@ -402,40 +430,49 @@ onBeforeUnmount(() => stopPolling())
           </span>
           <span class="file-copy">
             <strong>{{ selectedFile ? selectedFile.name : '选择 CSV 文件' }}</strong>
-            <span>{{ selectedFile ? `${fileSizeText(selectedFile.size)} · 点击可更换文件` : '只接受带表头的 CSV；当前版本自动识别编码、分隔符、时间列与序号列' }}</span>
+            <span>{{ selectedFile ? `${fileSizeText(selectedFile.size)} · 点击可更换文件` : '只接受带表头的 CSV；文件名必须是 {宠物名}_{small|large}_{14位时间}.csv' }}</span>
           </span>
         </label>
 
         <div class="form-grid">
           <label class="field-group" for="split-video-dir">
             <span>视频文件夹（服务器本机绝对路径）</span>
-            <input id="split-video-dir" v-model="videoDir" type="text" spellcheck="false" autocomplete="off" placeholder="D:\nine-axis-label-data\videos\test" :disabled="submitting" @input="formError = ''" />
-            <small>只扫描该文件夹顶层视频；文件起点优先取文件名 14 位时间，可用 video_starts.csv 覆盖。</small>
+            <input id="split-video-dir" v-model="videoDir" type="text" spellcheck="false" autocomplete="off" placeholder="D:\nine-axis-label-data\videos\qiqi" :disabled="submitting" @input="formError = ''" />
+            <small>视频文件名必须与 CSV 同组，例如 qiqi_large_20261228123023.mp4；只扫描顶层，起点优先取文件名 14 位时间，可用 video_starts.csv 覆盖。</small>
           </label>
           <label class="field-group" for="split-output-dir">
-            <span>输出文件夹（服务器本机绝对路径）</span>
-            <input id="split-output-dir" v-model="outputDir" type="text" spellcheck="false" autocomplete="off" placeholder="D:\nine-axis-label-data\split-output\test" :disabled="submitting" @input="formError = ''" />
-            <small>必须是新目录或空目录；最终只出现 labels_txt/win_*.txt，不写入计划或报告文件。</small>
+            <span>输出根目录（服务器本机绝对路径）</span>
+            <input id="split-output-dir" v-model="outputDir" type="text" spellcheck="false" autocomplete="off" placeholder="D:\nine-axis-label-data\split-output" :disabled="submitting" @input="formError = ''" />
+            <small>组目录自动创建：输出根\{宠物名}_{体型}\labels_txt\win_*.txt；同组再次切分会跳过重复窗口并续号追加，根目录下会维护 collections.txt。</small>
+          </label>
+          <label class="field-group" for="split-window-seconds">
+            <span>切分窗长（秒）</span>
+            <select id="split-window-seconds" v-model.number="windowSeconds" :disabled="submitting">
+              <option v-for="seconds in 10" :key="seconds" :value="seconds">{{ seconds }} 秒</option>
+            </select>
+            <small>可选 1–10 秒；当前为 {{ slotCount }} 槽、至少 {{ minValidRows }} 有效行。窗长与已有组内窗口不同会按新网格追加，不会覆盖。</small>
           </label>
         </div>
 
+        <label class="mismatch-option">
+          <input v-model="ignoreMismatchedVideos" type="checkbox" :disabled="submitting" />
+          <span>自动跳过文件名与当前组不一致的视频（例如文件夹里混入 qiqi_small_*.mp4）；关闭后遇到不一致会直接失败。</span>
+        </label>
+
         <div class="form-row">
-          <fieldset class="size-field">
-            <legend>宠物体型</legend>
-            <label class="size-option" :class="{ 'is-selected': petSize === 'small' }">
-              <input v-model="petSize" type="radio" name="split-pet-size" value="small" :disabled="submitting" />
-              <span><strong>小体型</strong><small>small</small></span>
-            </label>
-            <label class="size-option" :class="{ 'is-selected': petSize === 'large' }">
-              <input v-model="petSize" type="radio" name="split-pet-size" value="large" :disabled="submitting" />
-              <span><strong>大体型</strong><small>large</small></span>
-            </label>
-          </fieldset>
+          <div class="rules-note">
+            <strong>命名规范（CSV 与视频一致）</strong>
+            <span>CSV 如 qiqi_large_20261228123022.csv，视频如 qiqi_large_20261228123023.mp4；宠物名以字母开头，时间 14 位。视频前缀与 CSV 不一致会直接拒绝切分。</span>
+          </div>
           <div class="rules-note">
             <strong>当前窗口口径</strong>
-            <span>2 秒窗、2 秒步长、不重叠；名义 120 槽，窗口内所有现存行有效且至少 100 行才保留。缺失槽只做质量标记，不会把后续窗口前移。</span>
+            <span>{{ windowSeconds }} 秒窗、{{ windowSeconds }} 秒步长、不重叠；名义 {{ slotCount }} 槽，窗口内所有现存行有效且至少 {{ minValidRows }} 行才保留。缺失槽只做质量标记，不会把后续窗口前移。</span>
           </div>
         </div>
+        <p v-if="groupPreview" class="hint">
+          识别到组 <strong>{{ groupPreview.name }}</strong>（{{ petSizeLabel(groupPreview.size) }}），将写入
+          <code>{{ outputDir.trim() || '输出根目录' }}\{{ groupPreview.name }}\labels_txt\</code>
+        </p>
 
         <p v-if="formError" class="form-message is-error" role="alert">{{ formError }}</p>
         <div class="form-actions">
@@ -452,7 +489,7 @@ onBeforeUnmount(() => stopPolling())
             <span class="spinner" aria-hidden="true" />
             <div>
               <p class="panel-index">{{ current.status === 'scanning' ? 'SCANNING · 正在扫描' : 'EXECUTING · 正在执行' }}</p>
-              <h2>{{ current.status === 'scanning' ? '正在解析 CSV 与视频文件…' : '正在写入 txt 与数据库…' }}</h2>
+              <h2>{{ current.status === 'scanning' ? '正在解析 CSV 与视频文件…' : '正在切出窗口片段并写入 txt 与数据库…' }}</h2>
             </div>
           </div>
           <dl class="facts">
@@ -473,13 +510,13 @@ onBeforeUnmount(() => stopPolling())
             <span class="status-badge">待确认</span>
           </div>
           <p class="review-lead">
-            这是一份已扫描完成的切分计划。确认后才会写入用户输出目录和数据库；本次不会生成任何新视频文件。
+            这是一份已扫描完成的切分计划。确认后才会写入输出目录与数据库，并切出每个窗口的实体切片（clips/）与首帧海报（posters/）；窗口较多时需要等待约 1 分钟。
           </p>
 
           <div class="summary-grid" aria-label="计划摘要">
             <div><span>将生成 txt</span><strong>{{ plan.windowCount }}</strong><small>labels_txt/win_*.txt</small></div>
             <div><span>将写 data_pose</span><strong>{{ plan.windowCount }}</strong><small>一行一个保留窗口</small></div>
-            <div><span>将写 data_video</span><strong>{{ plan.windowCount }}</strong><small>materialized=false</small></div>
+            <div><span>将写 data_video</span><strong>{{ plan.windowCount }}</strong><small>materialized=true</small></div>
             <div><span>被剔除窗口</span><strong>{{ plan.counts.candidateWindows - plan.counts.keptWindows }}</strong><small>详见下方原因</small></div>
           </div>
 
@@ -494,6 +531,8 @@ onBeforeUnmount(() => stopPolling())
                 <div><dt>无效九轴行</dt><dd>{{ plan.source.rowsWithInvalidAxes }} 行</dd></div>
                 <div><dt>窗口 / 门槛</dt><dd>{{ plan.params.windowSeconds }} 秒 · {{ plan.params.slotCount }} 槽 · 至少 {{ plan.params.minValidRows }} 行</dd></div>
                 <div><dt>体型</dt><dd>{{ petSizeLabel(plan.params.petSize) }}</dd></div>
+                <div><dt>组名</dt><dd>{{ plan.group?.name ?? '未分组（旧计划）' }}</dd></div>
+                <div><dt>目标目录</dt><dd class="break">{{ plan.append?.groupDir ?? (plan.group ? `${plan.outputDir}\\${plan.group.name}` : '—') }}</dd></div>
                 <div><dt>输出目录</dt><dd class="break">{{ plan.outputDir }}</dd></div>
               </dl>
             </div>
@@ -518,6 +557,22 @@ onBeforeUnmount(() => stopPolling())
                   </tbody>
                 </table>
               </div>
+            </div>
+          </div>
+
+          <div v-if="plan.append" class="info-grid">
+            <div class="info-card">
+              <h3>追加信息</h3>
+              <dl class="facts">
+                <div><dt>组名</dt><dd>{{ plan.group?.name ?? '—' }}</dd></div>
+                <div><dt>目标目录</dt><dd class="break">{{ plan.append.groupDir }}</dd></div>
+                <div><dt>组内已有窗口</dt><dd>{{ plan.append.existingWindows }} 个</dd></div>
+                <div><dt>跳过重复窗口</dt><dd>{{ plan.append.skippedExistingWindows }} 个</dd></div>
+                <div><dt>本次追加窗口</dt><dd>{{ plan.append.newWindows }} 个</dd></div>
+                <div><dt>下一个 win_id</dt><dd>{{ plan.append.nextWinId }}</dd></div>
+                <div><dt>组内最后窗口结束</dt><dd>{{ plan.append.existingLastEndMs != null ? formatCst(plan.append.existingLastEndMs) : '—' }}</dd></div>
+                <div><dt>时间差（首窗 − 组内末窗结束）</dt><dd>{{ plan.append.timeDeltaSeconds == null ? '—' : `${plan.append.timeDeltaSeconds.toFixed(3)} 秒` }}</dd></div>
+              </dl>
             </div>
           </div>
 
@@ -602,9 +657,12 @@ onBeforeUnmount(() => stopPolling())
         <section v-else-if="current.status === 'completed'" class="panel state-panel state-panel--success" aria-live="polite">
           <p class="panel-index">COMPLETED · 切分完成</p>
           <h2>已生成 {{ current.result?.txtCount ?? 0 }} 个窗口 txt</h2>
-          <p class="state-lead">data_pose 与 data_video 各写入 {{ current.result?.dataPoseCount ?? 0 }} 行；用户输出目录中只有 labels_txt/*.txt。</p>
+          <p class="state-lead">data_pose 与 data_video 各写入 {{ current.result?.dataPoseCount ?? 0 }} 行；用户输出目录中只有 {组名}/labels_txt/*.txt。</p>
           <dl class="facts">
-            <div><dt>输出文件夹</dt><dd class="break">{{ current.result?.outputDir ?? current.outputDir }}</dd></div>
+            <div v-if="current.result?.groupName"><dt>组名</dt><dd>{{ current.result?.groupName }}</dd></div>
+            <div v-if="current.result?.groupDir"><dt>写入目录</dt><dd class="break">{{ current.result?.groupDir }}</dd></div>
+            <div v-if="current.result?.skippedWindows"><dt>跳过重复窗口</dt><dd>{{ current.result?.skippedWindows }} 个</dd></div>
+            <div><dt>输出根目录</dt><dd class="break">{{ current.result?.outputDir ?? current.outputDir }}</dd></div>
             <div><dt>CSV</dt><dd>{{ current.originalFilename }}</dd></div>
             <div><dt>计划号</dt><dd class="mono">{{ current.planId }}</dd></div>
             <div><dt>完成时间</dt><dd>{{ current.result?.completedAt ? new Date(current.result.completedAt).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false }) : '—' }}</dd></div>
@@ -1012,9 +1070,22 @@ h3 {
   font-size: 11.5px;
 }
 
-.field-group input[type='text']:focus {
+.field-group input[type='text']:focus,
+.field-group select:focus {
   border-color: #6fa88c;
   box-shadow: 0 0 0 3px rgba(126, 189, 164, 0.16);
+}
+
+.field-group select {
+  width: 100%;
+  padding: 11px 13px;
+  border: 1px solid rgba(70, 104, 91, 0.24);
+  border-radius: 10px;
+  outline: none;
+  background: #fffef9;
+  color: #304e40;
+  font-family: var(--sans);
+  font-size: 12.5px;
 }
 
 .field-group small {
@@ -1097,6 +1168,25 @@ h3 {
 .rules-note strong {
   color: #5e553f;
   font-size: 12px;
+}
+
+.mismatch-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  border: 1px dashed rgba(126, 146, 120, 0.45);
+  background: rgba(250, 247, 238, 0.7);
+  color: #5f6b57;
+  font-size: 11.5px;
+  line-height: 1.6;
+  cursor: pointer;
+}
+
+.mismatch-option input {
+  margin-top: 2px;
+  accent-color: #6f8b63;
 }
 
 .button {

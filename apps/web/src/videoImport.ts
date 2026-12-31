@@ -27,7 +27,7 @@ export interface DuplicateVideoExisting {
   segmentSeconds: number
 }
 
-export const VIDEO_IMPORT_DEFAULT_OUTPUT = 'D:\\nine-axis-label-data\\media\\slices'
+export const VIDEO_IMPORT_DEFAULT_OUTPUT = 'D:\\mmmmmmmmmmmmmmmm\\nine-imu-label\\runtime-data\\media\\slices'
 export const VIDEO_IMPORT_MIN_SECONDS = 1
 export const VIDEO_IMPORT_MAX_SECONDS = 10
 export const VIDEO_IMPORT_DEFAULT_SECONDS = 5

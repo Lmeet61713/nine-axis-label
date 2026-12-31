@@ -13,6 +13,7 @@ import { pathToFileURL } from 'node:url'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { seedDevAccounts } from '../src/auth/seed-dev-accounts.ts'
 import { disconnectDatabase, prisma } from '../src/db/prisma.ts'
+import { resolveFfmpeg, resolveFfprobe } from '../src/media/ffmpegTools.ts'
 import {
   buildClipName,
   extractSourceTimestamp,
@@ -34,7 +35,7 @@ beforeAll(async () => {
   await seedDevAccounts()
   tempRoot = await mkdtemp(join(tmpdir(), 'nine-axis-video-split-'))
   inputFile = join(tempRoot, 'DJI_20260102030405_demo.mp4')
-  const generated = run('ffmpeg', [
+  const generated = run(resolveFfmpeg(), [
     '-y',
     '-hide_banner',
     '-loglevel',
@@ -112,7 +113,7 @@ describe('离线 MP4 切分与本地存储', () => {
       expect(existsSync(clip.path)).toBe(true)
       expect(clip.url).toBe(pathToFileURL(clip.path).href)
       expect(clip.endSeconds).toBeGreaterThan(clip.startSeconds)
-      const probed = run('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=noprint_wrappers=1:nokey=1', clip.path])
+      const probed = run(resolveFfprobe(), ['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=noprint_wrappers=1:nokey=1', clip.path])
       expect(probed.status).toBe(0)
       const seconds = Number(probed.stdout.trim())
       expect(seconds).toBeGreaterThan(clip.endSeconds - clip.startSeconds - 0.15)

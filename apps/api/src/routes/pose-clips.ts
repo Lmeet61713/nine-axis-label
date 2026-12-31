@@ -1,8 +1,8 @@
 /**
  * 模块：姿态标注实验切片预览路由（姿态标注预览 · 2026-12-27）
- * 职责：GET /api/pose/clips 按 data_video 的 (segmentSeconds, petSize) 分组返回实验切片与播放地址；GET /api/pose/clips/:videoId/video 提供带 Range 的视频流；输出 pose trace 结构化日志（DB/stat 耗时、Range、无服务端缓存）。
- * 边界：只读 data_video 中 materialized=true 的实体切片与本地文件，不写 data_pose/annotation_result，不改 schema；仅要求 active 登录态，三角色权限一致；不按 canLabel 拦截；不做正式任务分配与 segmentSeconds 分配校验。
- * 关联：media/poseGroups.ts、media/byteRange.ts、web AppPoseView.vue；ADR-0014；data->data_video 与 CSV/切分流程留待后续阶段。
+ * 职责：GET /api/pose/clips 按 data_video 的 (segmentSeconds, petSize) 分组返回窗口与播放地址；GET /api/pose/clips/:videoId/video 提供带 Range 的视频流；GET /api/pose/clips/:videoId/poster 返回实体切片首帧 JPG（posters/win_XXXXXX.jpg）；逻辑窗口先抽成独立 2 秒小片再下发；输出 pose trace 结构化日志。
+ * 边界：只读 data_video 窗口（实体切片或 materialized=false 的逻辑窗口）；逻辑窗口由 media/poseSegment.ts 用 ffmpeg 抽片，严禁把源视频整段返回前端；poster 只读磁盘上已生成的首帧图、不现场生成；不写 data_pose/annotation_result，不改 schema；仅要求 active 登录态，三角色权限一致。
+ * 关联：media/poseGroups.ts、media/byteRange.ts、media/posePoster.ts、web AppPoseView.vue；ADR-0014；data->data_video 与 CSV/切分流程留待后续阶段。
  */
 import { createReadStream } from 'node:fs'
 import { stat } from 'node:fs/promises'
@@ -10,6 +10,8 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import { requireSessionUser } from '../auth/require-user.ts'
 import { prisma } from '../db/prisma.ts'
 import { parseByteRange } from '../media/byteRange.ts'
+import { ensurePoseSegment } from '../media/poseSegment.ts'
+import { posterPathForClip } from '../media/posePoster.ts'
 import {
   comparePoseGroups,
   makePoseGroupKey,
@@ -50,7 +52,6 @@ export async function poseClipRoutes(app: FastifyInstance): Promise<void> {
     const groupsStarted = performance.now()
     const aggregated = await prisma.dataVideo.groupBy({
       by: ['segmentSeconds', 'petSize'],
-      where: { materialized: true },
       _count: { _all: true },
     })
     const groupsDbMs = roundMs(performance.now() - groupsStarted)
@@ -105,7 +106,7 @@ export async function poseClipRoutes(app: FastifyInstance): Promise<void> {
 
     const itemsStarted = performance.now()
     const rows = await prisma.dataVideo.findMany({
-      where: { materialized: true, segmentSeconds: selected.segmentSeconds, petSize: selected.petSize },
+      where: { segmentSeconds: selected.segmentSeconds, petSize: selected.petSize },
       orderBy: { videoId: 'asc' },
       select: {
         videoId: true,
@@ -114,18 +115,38 @@ export async function poseClipRoutes(app: FastifyInstance): Promise<void> {
         endSeconds: true,
         segmentSeconds: true,
         petSize: true,
+        materialized: true,
+        filePath: true,
       },
     })
     const itemsDbMs = roundMs(performance.now() - itemsStarted)
-    const items = rows.map((row) => ({
-      videoId: row.videoId,
-      rawVideo: row.rawVideo,
-      startSeconds: row.startSeconds,
-      endSeconds: row.endSeconds,
-      segmentSeconds: row.segmentSeconds,
-      petSize: row.petSize,
-      playUrl: `/api/pose/clips/${row.videoId}/video`,
-    }))
+    // 播放地址带版本号（文件大小 + mtime）：文件被重切后 URL 随之变化，immutable 缓存自动失效。
+    const versions = await Promise.all(
+      rows.map(async (row) => {
+        const clipInfo = await stat(row.filePath).catch(() => null)
+        const clipVersion = clipInfo ? `${clipInfo.size}-${Math.round(clipInfo.mtimeMs)}` : '0'
+        if (!row.materialized) return { clipVersion, posterVersion: '' }
+        const posterInfo = await stat(posterPathForClip(row.filePath)).catch(() => null)
+        const posterVersion = posterInfo ? `${posterInfo.size}-${Math.round(posterInfo.mtimeMs)}` : ''
+        return { clipVersion, posterVersion }
+      }),
+    )
+    const items = rows.map((row, index) => {
+      const version = versions[index] ?? { clipVersion: '0', posterVersion: '' }
+      return {
+        videoId: row.videoId,
+        rawVideo: row.rawVideo,
+        startSeconds: row.startSeconds,
+        endSeconds: row.endSeconds,
+        segmentSeconds: row.segmentSeconds,
+        petSize: row.petSize,
+        /** false = 逻辑窗口：文件是源视频，客户端用 startSeconds 作为片内偏移播放。 */
+        materialized: row.materialized,
+        offsetSeconds: row.materialized ? 0 : row.startSeconds,
+        playUrl: `/api/pose/clips/${row.videoId}/video?v=${version.clipVersion}`,
+        posterUrl: version.posterVersion ? `/api/pose/clips/${row.videoId}/poster?v=${version.posterVersion}` : '',
+      }
+    })
     tracePose(request, {
       kind: 'list',
       result: 'ok',
@@ -153,7 +174,10 @@ export async function poseClipRoutes(app: FastifyInstance): Promise<void> {
     }
 
     const dbStarted = performance.now()
-    const video = await prisma.dataVideo.findUnique({ where: { videoId }, select: { filePath: true, materialized: true } })
+    const video = await prisma.dataVideo.findUnique({
+      where: { videoId },
+      select: { filePath: true, materialized: true, startSeconds: true, endSeconds: true },
+    })
     const dbMs = roundMs(performance.now() - dbStarted)
     if (!video) {
       tracePose(request, {
@@ -167,26 +191,44 @@ export async function poseClipRoutes(app: FastifyInstance): Promise<void> {
       })
       return mediaNotFound(reply)
     }
+
+    // 逻辑窗口：现场抽成独立小片后再流式下发，前端只能拿到这一段，拿不到源视频。
+    let mediaPath = video.filePath
     if (!video.materialized) {
-      tracePose(request, {
-        kind: 'media',
-        result: 'not_materialized',
-        videoId,
-        dbMs,
-        range: request.headers.range ?? null,
-        serverCache: 'none',
-        source: 'postgresql',
-      })
-      return reply.code(409).send({
-        error: 'VIDEO_NOT_MATERIALIZED',
-        message: '该记录只是窗口引用，尚无实体切片文件；请使用实体切片功能',
-      })
+      const segmentStarted = performance.now()
+      try {
+        const segment = await ensurePoseSegment({
+          videoId,
+          filePath: video.filePath,
+          startSeconds: video.startSeconds,
+          endSeconds: video.endSeconds,
+        })
+        mediaPath = segment.path
+        reply.header(
+          'Server-Timing',
+          `segment;dur=${segment.durationMs};desc="${segment.cacheHit ? 'cache' : 'extract'}"`,
+        )
+      } catch (error) {
+        request.log.warn(
+          { err: error, videoId, dbMs, segmentMs: roundMs(performance.now() - segmentStarted) },
+          'pose segment generation failed',
+        )
+        tracePose(request, {
+          kind: 'media',
+          result: 'segment_failed',
+          videoId,
+          dbMs,
+          serverCache: 'none',
+          source: 'ffmpeg',
+        })
+        return reply.code(502).send({ error: 'SEGMENT_UNAVAILABLE', message: '窗口片段生成失败，请稍后重试' })
+      }
     }
 
     let fileInfo
     const statStarted = performance.now()
     try {
-      fileInfo = await stat(video.filePath)
+      fileInfo = await stat(mediaPath)
     } catch (error) {
       tracePose(request, {
         kind: 'media',
@@ -232,7 +274,7 @@ export async function poseClipRoutes(app: FastifyInstance): Promise<void> {
       'Accept-Ranges': 'bytes',
       'Content-Type': VIDEO_MIME,
       'Content-Length': String(length),
-      'Cache-Control': 'private, max-age=3600',
+      'Cache-Control': 'private, max-age=31536000, immutable',
       'X-Content-Type-Options': 'nosniff',
     }
     if (range.kind === 'range') {
@@ -261,7 +303,7 @@ export async function poseClipRoutes(app: FastifyInstance): Promise<void> {
       return
     }
 
-    const stream = createReadStream(video.filePath, range.kind === 'range' ? { start, end } : undefined)
+    const stream = createReadStream(mediaPath, range.kind === 'range' ? { start, end } : undefined)
     stream.on('error', (error) => {
       request.log.error({ err: error, videoId }, 'pose clip stream failed')
       reply.raw.destroy()
@@ -281,5 +323,43 @@ export async function poseClipRoutes(app: FastifyInstance): Promise<void> {
       source: 'postgresql+filesystem',
     })
     return reply.code(status).headers(headers).send(stream)
+  })
+
+  // 窗口首帧海报：实体切片同组 posters/win_XXXXXX.jpg（由 scripts/backfill-pose-posters.ts 生成）；不现场生成。
+  app.get('/api/pose/clips/:videoId/poster', async (request, reply) => {
+    if (!(await requireSessionUser(request, reply))) return
+    const rawVideoId = (request.params as { videoId?: string }).videoId ?? ''
+    if (!/^[1-9]\d*$/.test(rawVideoId)) {
+      return reply.code(400).send({ error: 'INVALID_VIDEO_ID', message: '视频编号不合法' })
+    }
+    const videoId = Number(rawVideoId)
+    if (!Number.isSafeInteger(videoId)) {
+      return reply.code(400).send({ error: 'INVALID_VIDEO_ID', message: '视频编号不合法' })
+    }
+
+    const video = await prisma.dataVideo.findUnique({
+      where: { videoId },
+      select: { filePath: true, materialized: true },
+    })
+    if (!video?.materialized) {
+      return reply.code(404).send({ error: 'POSTER_NOT_FOUND', message: '该窗口没有首帧海报' })
+    }
+
+    const posterPath = posterPathForClip(video.filePath)
+    let posterInfo
+    try {
+      posterInfo = await stat(posterPath)
+    } catch {
+      return reply.code(404).send({ error: 'POSTER_NOT_FOUND', message: '该窗口没有首帧海报' })
+    }
+    if (!posterInfo.isFile() || posterInfo.size === 0) {
+      return reply.code(404).send({ error: 'POSTER_NOT_FOUND', message: '该窗口没有首帧海报' })
+    }
+
+    reply.header('Content-Type', 'image/jpeg')
+    reply.header('Content-Length', String(posterInfo.size))
+    reply.header('Cache-Control', 'private, max-age=31536000, immutable')
+    reply.header('X-Content-Type-Options', 'nosniff')
+    return reply.send(createReadStream(posterPath))
   })
 }

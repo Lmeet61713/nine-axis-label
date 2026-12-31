@@ -7,8 +7,8 @@
 import { stat } from 'node:fs/promises'
 import { readAndValidateCsv } from './csv.ts'
 import { executePlan } from './executor.ts'
+import { assertManagedOutputRoot, diffWindows, matchesGroupPrefix, parseSourceFilename, readGroupSnapshot } from './groups.ts'
 import {
-  assertOutputDirectoryEmpty,
   computePlanHash,
   isValidPlanId,
   listPlanStates,
@@ -24,10 +24,9 @@ import {
 } from './planStore.ts'
 import { buildWindowPlan } from './planner.ts'
 import {
-  MIN_VALID_ROWS,
-  NOMINAL_SLOTS,
   SplitPlanError,
   WINDOW_SECONDS,
+  windowGeometry,
   type PlanDocument,
   type PlanDocumentWithoutHash,
   type PlanError,
@@ -104,13 +103,76 @@ async function runScanJob(planId: string): Promise<void> {
       progress: { stage: 'scanning', current: 1, total: 2, message: '扫描视频文件夹' },
       updatedAt: nowIso(),
     })
+    const group = parseSourceFilename(state.originalFilename)
+    const windowSeconds = state.windowSeconds ?? WINDOW_SECONDS
+    const geometry = windowGeometry(windowSeconds)
     const videoScan = await discoverVideos(state.videoDir)
-    if (!videoScan.videos.some((video) => video.usable)) {
-      throw new SplitPlanError('NO_USABLE_VIDEOS', '视频文件夹中没有可用视频（需有可识别起点、时长和视频流）')
+    const mismatched = videoScan.videos.filter((video) => !matchesGroupPrefix(video.name, group))
+    const prefixWarnings: string[] = []
+    let videos = videoScan.videos
+    if (mismatched.length > 0) {
+      const shown = mismatched
+        .slice(0, 3)
+        .map((video) => video.name)
+        .join('、')
+      if (state.ignoreMismatchedVideos !== true) {
+        throw new SplitPlanError(
+          'VIDEO_GROUP_MISMATCH',
+          `视频文件名必须与 CSV 同组，以 ${group.name}_ 开头（例如 ${group.name}_20261228123023.mp4）；不符合：${shown}${mismatched.length > 3 ? ` 等 ${mismatched.length} 个` : ''}。勾选“跳过不符合组名的视频”可自动排除后继续。`,
+        )
+      }
+      videos = videoScan.videos.filter((video) => matchesGroupPrefix(video.name, group))
+      prefixWarnings.push(
+        `已自动排除 ${mismatched.length} 个文件名与组 ${group.name} 不一致的视频：${shown}${mismatched.length > 3 ? ` 等 ${mismatched.length} 个` : ''}`,
+      )
     }
-    const planned = buildWindowPlan(planId, csv.rows, videoScan.videos)
-    const warnings = unique([...videoScan.warnings, ...planned.warnings])
-    const windowsSha256 = await writeWindows(planId, planned.windows)
+    if (!videos.some((video) => video.usable)) {
+      // 失败时带上每个文件的具体原因（最多 3 条），否则前端只能看到笼统的“没有可用视频”。
+      const reasons = videos
+        .filter((video) => !video.usable)
+        .slice(0, 3)
+        .map((video) => `${video.name}：${video.error ?? '未知原因'}`)
+        .join('；')
+        .slice(0, 400)
+      const prefix = videos.length === 0 ? '视频文件夹中没有找到与该组匹配的视频文件' : '视频文件夹中没有可用视频'
+      throw new SplitPlanError(
+        'NO_USABLE_VIDEOS',
+        reasons.length > 0 ? `${prefix}（${reasons}）` : `${prefix}（需有可识别起点、时长和视频流）`,
+      )
+    }
+    const planned = buildWindowPlan(planId, csv.rows, videos, geometry)
+    const snapshot = await readGroupSnapshot(state.outputDir, group)
+    const diff = diffWindows(planned.windows, snapshot.windows)
+    const windows = planned.windows
+      .filter((_window, index) => !diff.skip.has(index))
+      .map((window, index) => {
+        const winId = snapshot.nextWinId + index
+        return { ...window, winId, txtId: `${planId}_win_${String(winId).padStart(6, '0')}` }
+      })
+    if (windows.length === 0) {
+      throw new SplitPlanError(
+        'NOTHING_TO_APPEND',
+        `组 ${group.name} 已包含全部 ${planned.windows.length} 个窗口，没有可追加内容（组内已有 ${snapshot.windows.length} 个窗口）`,
+      )
+    }
+    const skippedWindows = planned.windows.length - windows.length
+    const firstWindow = windows[0]
+    const timeDeltaSeconds =
+      firstWindow && snapshot.lastEndMs !== null ? (firstWindow.startMs - snapshot.lastEndMs) / 1000 : null
+    const counts = { ...planned.counts, keptWindows: windows.length, skippedExistingWindows: skippedWindows }
+    const scanWarnings = [...planned.warnings]
+    if (skippedWindows > 0) {
+      scanWarnings.push(
+        `组 ${group.name} 已有 ${snapshot.windows.length} 个窗口，跳过重复 ${skippedWindows} 个，本次追加 ${windows.length} 个`,
+      )
+    }
+    if (timeDeltaSeconds !== null && timeDeltaSeconds <= 0) {
+      scanWarnings.push(
+        `本次首个窗口与组内最后窗口时间重叠 ${Math.abs(timeDeltaSeconds).toFixed(3)} 秒，已按窗口级去重处理`,
+      )
+    }
+    const warnings = unique([...videoScan.warnings, ...prefixWarnings, ...scanWarnings])
+    const windowsSha256 = await writeWindows(planId, windows)
     const planBase: PlanDocumentWithoutHash = {
       schemaVersion: 1,
       planId,
@@ -129,18 +191,29 @@ async function runScanJob(planId: string): Promise<void> {
         rowsWithInvalidAxes: csv.rowsWithInvalidAxes,
       },
       params: {
-        windowSeconds: WINDOW_SECONDS,
-        slotCount: NOMINAL_SLOTS,
-        minValidRows: MIN_VALID_ROWS,
-        petSize: state.petSize,
+        windowSeconds,
+        slotCount: geometry.slotCount,
+        minValidRows: geometry.minValidRows,
+        petSize: group.size,
+      },
+      group,
+      append: {
+        groupDir: snapshot.groupDir,
+        existingWindows: snapshot.windows.length,
+        existingLastEndMs: snapshot.lastEndMs,
+        timeDeltaSeconds,
+        skippedExistingWindows: skippedWindows,
+        newWindows: windows.length,
+        nextWinId: snapshot.nextWinId,
+        windowsSha256: snapshot.windowsSha256,
       },
       videoDir: state.videoDir,
       outputDir: state.outputDir,
-      videos: videoScan.videos,
-      counts: planned.counts,
+      videos,
+      counts,
       rejections: planned.rejections,
       warnings,
-      windowCount: planned.windows.length,
+      windowCount: windows.length,
       windowsSha256,
     }
     const plan: PlanDocument = { ...planBase, planHash: computePlanHash(planBase) }
@@ -155,6 +228,8 @@ async function runScanJob(planId: string): Promise<void> {
     })
   } catch (error) {
     if (state) {
+      const failure = errorFromUnknown(error)
+      console.error(`[split] 扫描失败 ${planId} ${failure.code}: ${failure.message}`)
       await writeState({
         ...state,
         status: 'failed',
@@ -195,6 +270,8 @@ async function runExecutionJob(planId: string): Promise<void> {
   } catch (error) {
     const state = await readState(planId)
     if (state && state.status !== 'completed') {
+      const failure = errorFromUnknown(error)
+      console.error(`[split] 执行失败 ${planId} ${failure.code}: ${failure.message}`)
       await writeState({
         ...state,
         status: 'failed',
@@ -246,7 +323,7 @@ export async function requestExecution(planId: string, planHash: string, acknowl
   }
   executionClaims.add(planId)
   try {
-    await assertOutputDirectoryEmpty(plan.outputDir)
+    await assertManagedOutputRoot(plan.outputDir)
     await writeState({
       ...state,
       status: 'executing',

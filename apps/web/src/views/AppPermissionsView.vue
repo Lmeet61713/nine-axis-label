@@ -46,8 +46,6 @@ const allowedCount = computed(() => PROFILE_PERMISSIONS.filter((item) => user.va
           <span class="permission-state">{{ user?.permissions[item.key] ? '允许' : '不允许' }}</span>
         </div>
         <h2>{{ item.title }}</h2>
-        <p>{{ item.description }}</p>
-        <p class="permission-code">{{ item.key }}</p>
         <span v-if="item.key === 'canImportSplit' && user?.permissions[item.key]" class="permission-enter">
           进入导入与切分 <span aria-hidden="true">→</span>
         </span>

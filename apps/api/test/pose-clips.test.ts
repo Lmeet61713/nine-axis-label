@@ -4,8 +4,9 @@
  * 边界：使用真实 PostgreSQL 与临时 data_video 行/临时文件；自建临时账号并用签名 Cookie，不修改现有用户、185 条 data_video 与 data 表；结束后清理自建数据。
  * 关联：routes/pose-clips.ts、media/byteRange.ts、media/poseGroups.ts、ADR-0014。
  */
+import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readdir, rm, unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -15,6 +16,8 @@ import { buildApp } from '../src/app.ts'
 import { createSessionToken, SESSION_COOKIE } from '../src/auth/session.ts'
 import { loadEnv } from '../src/config/env.ts'
 import { disconnectDatabase, prisma } from '../src/db/prisma.ts'
+import { resolveFfmpeg } from '../src/media/ffmpegTools.ts'
+import { poseSegmentCacheDir } from '../src/media/poseSegment.ts'
 import type { PoseGroup } from '../src/media/poseGroups.ts'
 
 interface PoseClipItem {
@@ -39,6 +42,7 @@ let tempRoot = ''
 let mediaFileA = ''
 let mediaFileB = ''
 let missingFile = ''
+let realVideoFile = ''
 let mediaBytes: Buffer
 let fixtureLargeA = 0
 let fixtureLargeB = 0
@@ -77,6 +81,16 @@ beforeAll(async () => {
   missingFile = join(tempRoot, 'pose-test-missing.mp4')
   await writeFile(mediaFileA, mediaBytes)
   await writeFile(mediaFileB, Buffer.concat([mediaBytes, Buffer.from('tail')]))
+  realVideoFile = join(tempRoot, 'pose-test-real.mp4')
+  await new Promise<void>((done, fail) => {
+    const child = spawn(resolveFfmpeg(), [
+      '-hide_banner', '-v', 'error', '-y',
+      '-f', 'lavfi', '-i', 'testsrc=size=160x120:rate=30',
+      '-t', '7', '-pix_fmt', 'yuv420p', realVideoFile,
+    ], { windowsHide: true })
+    child.on('error', fail)
+    child.on('close', (code) => (code === 0 ? done() : fail(new Error(`ffmpeg fixture exit ${code}`))))
+  })
 
   const suffix = randomUUID().replaceAll('-', '').slice(0, 10)
   for (const roleCode of ['annotator', 'admin', 'super_admin'] as const) {
@@ -156,9 +170,9 @@ beforeAll(async () => {
     rawVideo: `${fixtureRawPrefix}_logical.mp4`,
     segmentSeconds: 6,
     petSize: 'large',
-    startSeconds: 0,
-    endSeconds: 6,
-    filePath: mediaFileA,
+    startSeconds: 1,
+    endSeconds: 7,
+    filePath: realVideoFile,
     materialized: false,
   })
 })
@@ -169,6 +183,14 @@ afterAll(async () => {
   }
   if (createdUserIds.length > 0) {
     await prisma.user.deleteMany({ where: { userId: { in: createdUserIds } } })
+  }
+  if (fixtureLogicalOnly) {
+    const cached = await readdir(poseSegmentCacheDir).catch(() => [] as string[])
+    await Promise.all(
+      cached
+        .filter((name) => name.startsWith(`${fixtureLogicalOnly}-`))
+        .map((name) => unlink(join(poseSegmentCacheDir, name)).catch(() => undefined)),
+    )
   }
   await app.close()
   await disconnectDatabase()
@@ -183,18 +205,30 @@ describe('姿态预览列表接口 GET /api/pose/clips', () => {
     expect(video.statusCode).toBe(401)
   })
 
-  it('materialized=false 的窗口引用不出现在分组列表，直接取视频返回 409', async () => {
-    const hiddenGroup = await listClips(cookies.super_admin, '?segmentSeconds=6&petSize=large')
-    expect(hiddenGroup.statusCode).toBe(404)
-    expect(hiddenGroup.body).toMatchObject({ error: 'POSE_CLIP_GROUP_NOT_FOUND' })
-    const direct = await app.inject({
+  it('materialized=false 的逻辑窗口按窗口抽片下发，不暴露源视频', async () => {
+    const logicalGroup = await listClips(cookies.super_admin, '?segmentSeconds=6&petSize=large')
+    expect(logicalGroup.statusCode).toBe(200)
+    const item = logicalGroup.body.items.find((row) => row.videoId === fixtureLogicalOnly)
+    expect(item).toMatchObject({ materialized: false, segmentSeconds: 6 })
+
+    const first = await app.inject({
       method: 'GET',
       url: `/api/pose/clips/${fixtureLogicalOnly}/video`,
       headers: authHeaders(cookies.super_admin),
     })
-    expect(direct.statusCode).toBe(409)
-    expect(direct.json()).toMatchObject({ error: 'VIDEO_NOT_MATERIALIZED' })
-  })
+    expect(first.statusCode).toBe(200)
+    expect(first.headers['content-type']).toBe('video/mp4')
+    const clipBytes = Number(first.headers['content-length'])
+    expect(clipBytes).toBeGreaterThan(0)
+
+    const second = await app.inject({
+      method: 'GET',
+      url: `/api/pose/clips/${fixtureLogicalOnly}/video`,
+      headers: authHeaders(cookies.super_admin),
+    })
+    expect(second.statusCode).toBe(200)
+    expect(Number(second.headers['content-length'])).toBe(clipBytes)
+  }, 30_000)
 
   it('annotator / admin / super_admin 三角色均可读取分组与切片，返回内容不含文件路径', async () => {
     for (const roleCode of ['annotator', 'admin', 'super_admin'] as const) {
@@ -217,8 +251,8 @@ describe('姿态预览列表接口 GET /api/pose/clips', () => {
         endSeconds: 7,
         segmentSeconds: 7,
         petSize: 'large',
-        playUrl: `/api/pose/clips/${fixtureLargeA}/video`,
       })
+      expect(own[0].playUrl).toMatch(new RegExp(`^/api/pose/clips/${fixtureLargeA}/video\\?v=\\d+-\\d+$`))
       expect(result.text).not.toContain(tempRoot)
       expect(result.text).not.toContain('file://')
       expect(result.text).not.toContain('filePath')

@@ -16,6 +16,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { buildApp } from '../src/app.ts'
 import { seedDevAccounts } from '../src/auth/seed-dev-accounts.ts'
 import { disconnectDatabase, prisma } from '../src/db/prisma.ts'
+import { resolveFfmpeg } from '../src/media/ffmpegTools.ts'
 import type { VideoImportJob } from '../src/media/videoImportJobs.ts'
 
 let app: FastifyInstance
@@ -89,7 +90,7 @@ beforeAll(async () => {
   tempRoot = await mkdtemp(join(tmpdir(), 'nine-axis-upload-test-'))
   inputFile = join(tempRoot, sourceFilename)
   const generated = spawnSync(
-    'ffmpeg',
+    resolveFfmpeg(),
     ['-y', '-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc=size=176x120:rate=10', '-t', '2.3', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', inputFile],
     { encoding: 'utf8', windowsHide: true },
   )

@@ -1,15 +1,17 @@
 /**
  * 模块：切分计划执行器（CSV 切分计划 · 2026-12-28）
- * 职责：校验已审计划与源快照/视频指纹，在输出目录外写齐 txt，事务写 data_video 与 data_pose，最后把临时目录发布为输出目录；失败补偿本计划行。
- * 边界：只按已保存的 windows.jsonl 执行，不重新规划窗口；不生成实体视频；不写计划状态（由 planRunner 统一写）；不做重启后的自动对账。
- * 关联：split/planStore.ts、split/txt.ts、split/planRunner.ts、db/prisma.ts。
+ * 职责：校验已审计划与源快照/视频指纹，在输出根外写齐 txt 并用本地 ffmpeg 切出窗口实体切片 clips/win_*.mp4 与首帧 posters/win_*.jpg，事务写 data_video（materialized=true）与 data_pose，再发布到 <输出根>/<组名>/ 并重建 collections.txt；失败补偿本计划行与已发布文件。
+ * 边界：只按已保存的 windows.jsonl 执行，不重新规划窗口；不覆盖组内已有窗口；编码参数由 media/poseClipper.ts 固定（1280×720·1200k·medium·无音轨）；不写计划状态（由 planRunner 统一写）；不做重启后的自动对账。
+ * 关联：split/planStore.ts、split/txt.ts、split/planRunner.ts、media/poseClipper.ts、media/posePoster.ts、db/prisma.ts。
  */
-import { mkdir, readFile, readdir, rename, rm, rmdir, stat, writeFile } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { basename, dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { prisma } from '../db/prisma.ts'
+import { cutWindowClip, renderWindowPoster } from '../media/poseClipper.ts'
+import { posterPathForClip } from '../media/posePoster.ts'
+import { assertManagedOutputRoot, readGroupSnapshot, writeRegistry } from './groups.ts'
 import {
-  assertOutputDirectoryEmpty,
   assertSafeOutputPath,
   computePlanHash,
   readPlan,
@@ -21,7 +23,7 @@ import {
   windowsFilePath,
 } from './planStore.ts'
 import { renderTxt, txtFileName } from './txt.ts'
-import { SplitPlanError, WINDOW_MS, type PlanDocument, type PlanResult, type WindowRecord } from './types.ts'
+import { SplitPlanError, type PlanDocument, type PlanResult, type WindowRecord } from './types.ts'
 
 async function verifyPlanAndSource(plan: PlanDocument): Promise<WindowRecord[]> {
   const { planHash, ...withoutHash } = plan
@@ -78,7 +80,10 @@ async function verifyUsedVideos(plan: PlanDocument, windows: WindowRecord[]): Pr
   }
 }
 
-async function compensate(planId: string, videoIds: number[], txtIds: string[]): Promise<void> {
+async function compensate(planId: string, videoIds: number[], txtIds: string[], publishedFiles: string[]): Promise<void> {
+  for (const path of publishedFiles) {
+    await rm(path, { force: true }).catch(() => undefined)
+  }
   if (videoIds.length === 0 && txtIds.length === 0) return
   try {
     await prisma.$transaction(async (tx) => {
@@ -108,17 +113,40 @@ export async function executePlan(planId: string): Promise<PlanResult> {
   const plan = await readPlan(planId)
   if (!state || !plan) throw new SplitPlanError('PLAN_NOT_FOUND', '计划不存在')
   if (state.status !== 'executing') throw new SplitPlanError('PLAN_NOT_EXECUTING', '计划不在执行状态')
+  if (!plan.group || !plan.append) {
+    throw new SplitPlanError('PLAN_STALE', '该计划缺少分组/追加信息（旧版计划），请重新扫描后再执行')
+  }
 
   assertSafeOutputPath(plan.videoDir, plan.outputDir)
-  await assertOutputDirectoryEmpty(plan.outputDir)
+  await assertManagedOutputRoot(plan.outputDir)
   const windows = await verifyPlanAndSource(plan)
   await verifyUsedVideos(plan, windows)
+  const snapshot = await readGroupSnapshot(plan.outputDir, plan.group)
+  if (snapshot.windowsSha256 !== plan.append.windowsSha256 || snapshot.nextWinId !== plan.append.nextWinId) {
+    throw new SplitPlanError('OUTPUT_CHANGED', '输出组目录在审阅后被改动，请重新扫描后再执行')
+  }
 
   const stagingDir = `${plan.outputDir}.staging-${planId}-${Date.now().toString(36)}`
   const labelsDir = join(stagingDir, 'labels_txt')
+  const groupLabelsDir = join(snapshot.groupDir, 'labels_txt')
+  const groupClipsDir = join(snapshot.groupDir, 'clips')
+  const groupPostersDir = join(snapshot.groupDir, 'posters')
+  const clipItems = windows.map((window) => {
+    const base = txtFileName(window.winId).replace(/\.txt$/, '')
+    const stagedClip = join(stagingDir, 'clips', `${base}.mp4`)
+    const clipTarget = join(groupClipsDir, `${base}.mp4`)
+    return {
+      window,
+      stagedClip,
+      clipTarget,
+      stagedPoster: posterPathForClip(stagedClip),
+      posterTarget: posterPathForClip(clipTarget),
+    }
+  })
   const writtenTxt: string[] = []
   const insertedVideoIds: number[] = []
   const insertedTxtIds: string[] = []
+  const publishedFiles: string[] = []
   let committed = false
   let published = false
 
@@ -127,7 +155,7 @@ export async function executePlan(planId: string): Promise<PlanResult> {
     await mkdir(labelsDir, { recursive: true })
     for (const window of windows) {
       const name = txtFileName(window.winId)
-      await writeFile(join(labelsDir, name), renderTxt(window), 'utf8')
+      await writeFile(join(labelsDir, name), renderTxt(window, plan.params.slotCount), 'utf8')
       writtenTxt.push(name)
     }
     const written = (await readdir(labelsDir)).filter((name) => name.endsWith('.txt')).sort()
@@ -135,20 +163,38 @@ export async function executePlan(planId: string): Promise<PlanResult> {
       throw new SplitPlanError('TXT_WRITE_INCOMPLETE', 'txt 写入数量与计划不一致')
     }
 
+    // 在输出根之外的 staging 目录逐窗切出实体切片与首帧海报；此处失败尚未写库，只需清理 staging。
+    for (const [index, item] of clipItems.entries()) {
+      const startSeconds = item.window.videoOffsetMs / 1000
+      const durationSeconds = (item.window.endMs - item.window.startMs) / 1000
+      await cutWindowClip({
+        sourcePath: item.window.videoPath,
+        startSeconds,
+        endSeconds: startSeconds + durationSeconds,
+        targetPath: item.stagedClip,
+      })
+      await renderWindowPoster({ clipPath: item.stagedClip, posterPath: item.stagedPoster })
+      if ((index + 1) % 20 === 0 || index + 1 === clipItems.length) {
+        console.log(`[split] ${planId} 窗口切片 ${index + 1}/${clipItems.length}`)
+      }
+    }
+
     await prisma.$transaction(
       async (tx) => {
-        for (const window of windows) {
-          const videoUrl = pathToFileURL(window.videoPath).href
+        for (const item of clipItems) {
+          const window = item.window
+          const clipUrl = pathToFileURL(item.clipTarget).href
           const created = await tx.dataVideo.create({
             data: {
               rawVideo: window.videoName,
               startSeconds: window.videoOffsetMs / 1000,
-              endSeconds: (window.videoOffsetMs + WINDOW_MS) / 1000,
-              filePath: window.videoPath,
-              url: videoUrl,
+              // 窗长来自窗口自身（endMs - startMs = windowSeconds×1000），不能写死 2 秒。
+              endSeconds: (window.videoOffsetMs + (window.endMs - window.startMs)) / 1000,
+              filePath: item.clipTarget,
+              url: clipUrl,
               petSize: plan.params.petSize,
               segmentSeconds: plan.params.windowSeconds,
-              materialized: false,
+              materialized: true,
             },
             select: { videoId: true },
           })
@@ -159,7 +205,7 @@ export async function executePlan(planId: string): Promise<PlanResult> {
               sourceTable: plan.source.filename,
               startMs: BigInt(window.startMs),
               endMs: BigInt(window.endMs),
-              videoUrl,
+              videoUrl: clipUrl,
               videoId: created.videoId,
             },
           })
@@ -170,10 +216,33 @@ export async function executePlan(planId: string): Promise<PlanResult> {
     )
     committed = true
 
-    await assertOutputDirectoryEmpty(plan.outputDir)
-    if (await targetExists(plan.outputDir)) await rmdir(plan.outputDir)
-    await rename(stagingDir, plan.outputDir)
+    await mkdir(groupLabelsDir, { recursive: true })
+    for (const window of windows) {
+      const name = txtFileName(window.winId)
+      const target = join(groupLabelsDir, name)
+      if (await targetExists(target)) {
+        throw new SplitPlanError('OUTPUT_CHANGED', `目标窗口已存在：${name}；请重新扫描后再执行`)
+      }
+      await rename(join(labelsDir, name), target)
+      publishedFiles.push(target)
+    }
+    await mkdir(groupClipsDir, { recursive: true })
+    await mkdir(groupPostersDir, { recursive: true })
+    for (const item of clipItems) {
+      if (await targetExists(item.clipTarget)) {
+        throw new SplitPlanError('OUTPUT_CHANGED', `目标切片已存在：${basename(item.clipTarget)}；请重新扫描后再执行`)
+      }
+      await rename(item.stagedClip, item.clipTarget)
+      publishedFiles.push(item.clipTarget)
+      if (await targetExists(item.posterTarget)) {
+        throw new SplitPlanError('OUTPUT_CHANGED', `目标海报已存在：${basename(item.posterTarget)}；请重新扫描后再执行`)
+      }
+      await rename(item.stagedPoster, item.posterTarget)
+      publishedFiles.push(item.posterTarget)
+    }
     published = true
+    await writeRegistry(plan.outputDir)
+    await rm(stagingDir, { recursive: true, force: true }).catch(() => undefined)
 
     return {
       txtCount: windows.length,
@@ -181,9 +250,12 @@ export async function executePlan(planId: string): Promise<PlanResult> {
       dataVideoCount: insertedVideoIds.length,
       outputDir: plan.outputDir,
       completedAt: new Date().toISOString(),
+      groupName: plan.group.name,
+      groupDir: snapshot.groupDir,
+      skippedWindows: plan.append.skippedExistingWindows,
     }
   } catch (error) {
-    if (committed && !published) await compensate(planId, insertedVideoIds, insertedTxtIds)
+    if (committed && !published) await compensate(planId, insertedVideoIds, insertedTxtIds, publishedFiles)
     if (!published) await rm(stagingDir, { recursive: true, force: true }).catch(() => undefined)
     throw error
   }
