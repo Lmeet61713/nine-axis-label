@@ -1,0 +1,116 @@
+{
+  "schema_version": 1,
+  "package_name": "pet_voice_dual_4class_20261010",
+  "description": "Trimmed dog-only inference asset set for nine-axis audio Phase 0 (shared BEATs + active dog tuned head + animal/species gates + required configs).",
+  "source_package": {
+    "logical_name": "pet-voice-emotion-model",
+    "upstream_root_marker": "pet_voice_dual_4class_20261010",
+    "zip_artifacts": [
+      {
+        "name": "pet-voice-emotion-model-20270101.zip",
+        "bytes": 537640466,
+        "sha256": "d2754d480405895057138b85f6831df7f5cb527285f7dcf0266b5f4a459592df"
+      }
+    ]
+  },
+  "active_head": {
+    "species": "dog",
+    "version": "dog-v2-beats6-20261209",
+    "head_type": "tuned_linear",
+    "fold_count": 1
+  },
+  "not_vendored": [
+    "cat head",
+    "legacy dog-v1 10-fold checkpoints",
+    "voice-response corpus",
+    "serving scripts",
+    "unrelated configs"
+  ],
+  "preprocessing_contract": "beats-16khz-mono-3s-hop1.5-v1",
+  "embedding_spaces": {
+    "base": "frozen 12-layer BEATs (shared)",
+    "tuned": "dog-v2-beats6 frozen first 6 layers + fine-tuned last 6 layers (TunedLinear.encode)"
+  },
+  "files": [
+    {
+      "path": "config/deployment.json",
+      "upstream_path": "config/deployment.json",
+      "role": "deployment_config",
+      "bytes": 1336,
+      "sha256": "44b344c4a9e5045c76dd41efc38a007f3512b344d7585450d7e3b8ad445fc1b8"
+    },
+    {
+      "path": "config/model_registry.json",
+      "upstream_path": "config/model_registry.json",
+      "role": "model_registry",
+      "bytes": 736,
+      "sha256": "b732cdc76bebdf18e989ba9ba596ac44f546ff7770ff761af1275ac721145d53"
+    },
+    {
+      "path": "config/species_gate.json",
+      "upstream_path": "config/species_gate.json",
+      "role": "species_gate_config",
+      "bytes": 1446,
+      "sha256": "0b98adf7bdbf5ae1041eb18f8910176f38557668ebe641e97035175135e31773"
+    },
+    {
+      "path": "config/animal_gate.json",
+      "upstream_path": "config/animal_gate.json",
+      "role": "animal_gate_config",
+      "bytes": 790,
+      "sha256": "f55aa30bd65e6d4d387708da93c72207c0dd9d1d803a5097e89ca7dd3348c79c"
+    },
+    {
+      "path": "config/dog_bark4.json",
+      "upstream_path": "config/dog_bark4.json",
+      "role": "dog_label_config",
+      "bytes": 1023,
+      "sha256": "d49f9a53ea029df40c4a2dd9c8638503ed5c6241de14aba76d64f706e6f32ebf"
+    },
+    {
+      "path": "models/shared/beats/BEATs_iter3_plus_AS2M_finetuned_on_AS2M_cpt1.pt",
+      "upstream_path": "models/shared/beats/BEATs_iter3_plus_AS2M_finetuned_on_AS2M_cpt1.pt",
+      "role": "shared_beats_checkpoint",
+      "bytes": 363145291,
+      "sha256": "7f9362028ac6e5c049e8dc314d87e90e4f82a15a8e472deb56af55d7f9b34d6a"
+    },
+    {
+      "path": "models/shared/species_gate/species_gate_head.pt",
+      "upstream_path": "models/shared/species_gate/species_gate_head.pt",
+      "role": "species_gate_checkpoint",
+      "bytes": 1590458,
+      "sha256": "38482bb5fda7c5212c656e0920da9d97112381f9666190396523a03a34622274"
+    },
+    {
+      "path": "models/shared/animal_gate/animal_gate_head.pt",
+      "upstream_path": "models/shared/animal_gate/animal_gate_head.pt",
+      "role": "animal_gate_checkpoint",
+      "bytes": 1588784,
+      "sha256": "92a05745385e388e747433bc7aafc0bd5faf4ec6461fd7f5223c49b4abc585b4"
+    },
+    {
+      "path": "models/heads/dog/dog-v2-beats6-20261209/manifest.json",
+      "upstream_path": "models/heads/dog/dog-v2-beats6-20261209/manifest.json",
+      "role": "dog_head_manifest",
+      "bytes": 523,
+      "sha256": "83434bf95d303fadf06bfb139e0bd055800c537384f5746b6cabb370d490ce24"
+    },
+    {
+      "path": "models/heads/dog/dog-v2-beats6-20261209/classifier.pt",
+      "upstream_path": "models/heads/dog/dog-v2-beats6-20261209/classifier.pt",
+      "role": "dog_head_checkpoint",
+      "bytes": 170169243,
+      "sha256": "543299f7aeb027b1ef6c4a64bc07814ce1127677a54ea9dee37e5c33b1f5c797"
+    }
+  ],
+  "provenance_docs": [
+    {
+      "path": "SOURCE_PACKAGE_README.md",
+      "note": "upstream README copied verbatim; contains outdated dog-v1/registry statements; not authoritative for this asset set"
+    },
+    {
+      "path": "LICENSE-BEATs-MIT.txt",
+      "note": "MIT license of Microsoft unilm (BEATs source); upstream package did not ship a LICENSE file"
+    }
+  ]
+}

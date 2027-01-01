@@ -1,0 +1,44 @@
+{
+  "schema_version": 1,
+  "package_name": "pet_voice_dual_4class_20261010",
+  "sample_rate_hz": 16000,
+  "window_seconds": 3.0,
+  "hop_seconds": 1.5,
+  "feature_dim": 768,
+  "preprocessing_contract": "beats-16khz-mono-3s-hop1.5-v1",
+  "model_registry": "config/model_registry.json",
+  "beats": {
+    "checkpoint": "models/shared/beats/BEATs_iter3_plus_AS2M_finetuned_on_AS2M_cpt1.pt",
+    "sha256": "7f9362028ac6e5c049e8dc314d87e90e4f82a15a8e472deb56af55d7f9b34d6a"
+  },
+  "species_gate": {
+    "checkpoint": "models/shared/species_gate/species_gate_head.pt",
+    "labels": ["cat", "dog", "neg"],
+    "thresholds": {
+      "cat": 0.5,
+      "dog": 0.5
+    },
+    "policy_owner": "caller_backend",
+    "argmax_must_match_requested_species": true,
+    "negative_label": "neg"
+  },
+  "animal_gate": {
+    "enabled": true,
+    "checkpoint": "models/shared/animal_gate/animal_gate_head.pt",
+    "labels": ["animal", "non_animal"],
+    "threshold": 0.65,
+    "apply_to_species": ["cat", "dog"],
+    "positive_label": "animal",
+    "policy_owner": "caller_backend"
+  },
+  "emotion_heads": {
+    "cat": {
+      "labels_config": "config/cat_4class.json",
+      "labels": ["companion", "mating", "food", "alert"]
+    },
+    "dog": {
+      "labels_config": "config/dog_bark4.json",
+      "labels": ["bark", "growl", "whine", "acute"]
+    }
+  }
+}

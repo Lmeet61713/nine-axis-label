@@ -1,0 +1,29 @@
+BigSoundBank — license evidence and attribution
+================================================
+
+Source site: https://bigsoundbank.com
+License page: https://bigsoundbank.com/licenses.html (retrieved 2027-01-02, local time)
+CC0 deed: https://creativecommons.org/publicdomain/zero/1.0/ (full legal code in CC0-1.0.txt)
+
+Excerpts from the license page (quoted, cleaned of site navigation):
+
+  "You are allowed to: Share, copy, distribute and communicate the material by all means and in all formats.
+   Adapt, remix, transform and create from material. Use, including for commercial purposes. Without any
+   restrictions. Without asking permission. This is: Creative Commons CC0 1.0 Universal WTFPL license, which
+   some summarize: Do what you want, I have NOTHING TO DO. Public Domain Dedication."
+
+  "Feel free to: Add in your credits: 'Additional sounds: Joseph SARDIN - BigSoundBank.com'. ...
+   Nothing is mandatory, but definitely appreciated..."
+
+Each individual sound page used here also states (retrieved 2027-01-02):
+  "License CC0 (public domain): Free and royalty-free"
+
+Attribution included voluntarily:
+  Additional sounds: Joseph SARDIN - BigSoundBank.com
+  Individual authors per sample are recorded in ../samples.json; most are Joseph Sardin,
+  with car-engine-2-s0291 by DenisChardonnet, thunder-2-s3113 by Joseph SARDIN & Axeline T.,
+  and common-blackbird-30-s3503 by "Le tiroir du fond".
+
+Scope: recordings only. No BigSoundBank code or site assets are included.
+Only the 17 OGG files listed in ../samples.json are covered by this notice; each file is kept
+unmodified from the URL recorded in samples.json. SHA-256 values are recorded in samples.json.

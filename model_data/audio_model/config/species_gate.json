@@ -1,0 +1,46 @@
+{
+  "schema_version": "1.0",
+  "asset_version": "species-gate-v2-20261021-new-cat-video",
+  "species": "pet",
+  "labels": [
+    "cat",
+    "dog",
+    "neg"
+  ],
+  "labels_zh": {
+    "cat": "猫叫",
+    "dog": "狗叫",
+    "neg": "负样本"
+  },
+  "confidence_threshold": 0.5,
+  "note": "阈值与 accepted/reason 仅为参考输出；模型服务始终运行请求物种四分类头，不因门控阈值未通过而拦截。最终是否下发由 caller_backend 按自己的配置决定。",
+  "training": {
+    "base_training": "2026-10-17 augmented species gate training split",
+    "new_real_cat_videos": 48,
+    "new_real_cat_windows": 303,
+    "new_real_cat_augmented_windows": 303,
+    "new_real_cat_categories": {
+      "mating": 18,
+      "food": 15,
+      "companion": 15
+    },
+    "new_video_development_holdout": {
+      "videos": 10,
+      "recording_level_cat_route_recall": 1.0
+    },
+    "fixed_base_test": {
+      "recordings": 1717,
+      "cat_route_recall": 0.9975845410628019,
+      "dog_route_recall": 0.9922480620155039,
+      "negative_false_accept_rate": 0.007561436672967864
+    },
+    "blind_video": {
+      "included_in_training": false,
+      "predicted_species": "cat",
+      "cat_probability": 0.566213846206665,
+      "animal_probability": 0.9398611783981323
+    },
+    "window_sampling": "保留新增视频全部 3 秒窗口；1.5 秒步长并包含尾部对齐窗口"
+  },
+  "policy_owner": "caller_backend"
+}

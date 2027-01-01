@@ -1,0 +1,21 @@
+{
+  "schema_version": "1.0",
+  "asset_version": "animal-gate-v1-20261017",
+  "labels": ["animal", "non_animal"],
+  "labels_zh": {
+    "animal": "动物声",
+    "non_animal": "非动物声"
+  },
+  "confidence_threshold": 0.65,
+  "strict_rule": "animal_probability > 0.65",
+  "apply_to_species": ["cat", "dog"],
+  "policy_owner": "caller_backend",
+  "training": {
+    "animal_sources": ["负样本/动物_其他", "负样本/动物_鸟", "少量猫声", "少量狗声"],
+    "non_animal_sources": ["负样本/机械声", "负样本/家居家务", "负样本/环境音", "负样本/人声_非语言"],
+    "user_false_positive_samples": 2,
+    "hard_negative_total_per_file": 50,
+    "pet_added_per_species": 25,
+    "window_sampling": "每个录音最多首/中/尾三个 3 秒窗口"
+  }
+}

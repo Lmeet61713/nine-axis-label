@@ -19,6 +19,10 @@
 | 预留账号创建管理权限 | `can_manage_users` / `canManageUsers` | 二级固定权限（预留），当前仅 `super_admin` 为 true；`GET/POST /api/auth/users` 按此校验，完整账号管理页面/停用/重置密码尚未实现 | ADR-0026、ADR-0027 |
 | UTC 连接会话 | `options: '-c timezone=UTC'` | API 的 Prisma PG 连接固定会话 UTC，避免本地 +08 时区导致读取与日期筛选快 8 小时；不改服务器时区与历史数据，落实 ADR-0002 | ADR-0029 |
 | 小集群（提案，未实现） | `pose_cluster` / `data_pose.cluster_id` / `cluster_seq` | 建议按时间顺序每 N=5 个姿态窗口生成不可变导航/分组单元（追加不重排、允许短尾），保留每窗五票；不是“一集群一人标一次即定稿”，本轮不建表/不写码 | 待评审（交接文档提案） |
+| 音频 Phase 0 | `services/inference/audio_dog` | 2027-01-02 离线 POC：最小受管模型资产（BEATs+活跃 dog-v2 头+门控，SHA 校验）、17 段 BigSoundBank CC0 样例、3 条临时参考、CLI 输出 base/tuned embedding/门控/四分类/pairwise/参考分与耗时；不建音频表/API/页面，不设正式阈值，正式 10 条参考仍缺 | ADR-0030、音频报告 |
+| base / tuned 嵌入 | `beats-as2m-frozen-12l-mean-768-v1` / `dog-v2-beats6-tuned-12l-mean-768-v1` | 两个不同的 768 维空间：base 为冻结 12 层 BEATs 均值池化；tuned 为冻结前 6 层 + 微调后 6 层尾部；不得混用/跨空间比较 | ADR-0030 |
+| 临时参考集 | `temporary_reference` / `is_official_reference_set=false` | Phase 0 用 D02/D04/D10 三条 CC0 样例验证相似度管线，已从查询集排除；不是用户正式 10 条参考，不得用于阈值校准/验收 | ADR-0030、audio_samples README |
+| 受管 Inbox（设计，未实现） | 受管根下 `inbox/` | 未来音频导入首选：超管把完整源放入固定受管 Inbox → 校验哈希/音轨/时长 → 采纳到受管源并登记，不接受客户端任意路径/默认浏览器大上传；仅 PRD v0.2 §4.8 设计，未建表/API/页面 | 音频 PRD v0.2 |
 
 ## 旧称映射说明
 

@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "species": "dog",
+  "version": "dog-v2-beats6-20261209",
+  "labels": [
+    "bark",
+    "growl",
+    "whine",
+    "acute"
+  ],
+  "feature_dim": 768,
+  "head_type": "tuned_linear",
+  "fold_count": 1,
+  "beats_sha256": "7f9362028ac6e5c049e8dc314d87e90e4f82a15a8e472deb56af55d7f9b34d6a",
+  "preprocessing_contract": "beats-16khz-mono-3s-hop1.5-v1",
+  "checkpoints": [
+    {
+      "path": "classifier.pt",
+      "sha256": "543299f7aeb027b1ef6c4a64bc07814ce1127677a54ea9dee37e5c33b1f5c797"
+    }
+  ]
+}

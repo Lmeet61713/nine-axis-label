@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "active": {
+    "cat": "cat-v1",
+    "dog": "dog-v2-beats6-20261209"
+  },
+  "models": {
+    "cat": {
+      "cat-v1": {
+        "manifest": "models/heads/cat/cat-v1/manifest.json",
+        "manifest_sha256": "6f38ba0efa3f9cc401812f5133bd161e078b1d1e6b016ae2883baca63b643947"
+      }
+    },
+    "dog": {
+      "dog-v1": {
+        "manifest": "models/heads/dog/dog-v1/manifest.json",
+        "manifest_sha256": "6d9eef3640a5b23a543da2c83653204437affcdfd6d7ba981b8f0dd0bd8b8aec"
+      },
+      "dog-v2-beats6-20261209": {
+        "manifest": "models/heads/dog/dog-v2-beats6-20261209/manifest.json",
+        "manifest_sha256": "83434bf95d303fadf06bfb139e0bd055800c537384f5746b6cabb370d490ce24"
+      }
+    }
+  }
+}

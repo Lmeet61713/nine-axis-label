@@ -1,0 +1,47 @@
+{
+  "schema_version": "1.0",
+  "species": "dog",
+  "task": "4-class flat",
+  "labels": ["bark", "growl", "whine", "acute"],
+  "labels_zh": {
+    "bark": "犬吠",
+    "growl": "低吼",
+    "whine": "呜咽",
+    "acute": "尖细叫声"
+  },
+  "source_label_to_id": {
+    "Alert": 0,
+    "Anxiety": 1,
+    "BeggingWhimper": 2,
+    "Boredom": 3,
+    "Competitive": 4,
+    "DefensiveGrowl": 5,
+    "Greeting": 6,
+    "Howling": 7,
+    "Hungry": 8,
+    "PainfulYelp": 9,
+    "PersistentBarking": 10,
+    "Playful": 11,
+    "SadWhine": 12,
+    "Startled": 13,
+    "ThreateningGrowl": 14,
+    "Warning": 15
+  },
+  "label_map": {
+    "Playful": "bark",
+    "Greeting": "bark",
+    "Competitive": "bark",
+    "Alert": "bark",
+    "Warning": "bark",
+    "Startled": "bark",
+    "PersistentBarking": "bark",
+    "DefensiveGrowl": "growl",
+    "ThreateningGrowl": "growl",
+    "SadWhine": "whine",
+    "BeggingWhimper": "whine",
+    "Anxiety": "whine",
+    "Hungry": "whine",
+    "Howling": "acute",
+    "PainfulYelp": "acute"
+  }
+}
