@@ -24,6 +24,8 @@ export interface AuthUser {
     canImportSplit: boolean
     visionData: boolean
     canHandleConfuse: boolean
+    canExportData: boolean
+    canManageUsers: boolean
   }
 }
 

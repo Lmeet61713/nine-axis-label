@@ -1,6 +1,6 @@
 /**
  * 模块：个人主页与权限总览的权限配置（权限分级 · 2026-12-31；查看他人结果调整为一级权限 · 2027-01-02）
- * 职责：集中维护 role 表权限位的中文名、备注与分组（通用/一级/二级），供个人主页摘要、权限总览与超管权限开关使用。
+ * 职责：集中维护 role 表权限位的中文名、备注与分组（通用/一级/二级），供个人主页摘要、权限总览与超管权限开关使用；含预留给超管的数据导出/账号创建管理权限。
  * 边界：不修改 role/user 权限位，不发起请求；真正的访问控制由后端按权限位校验。
  * 关联：apps/api/prisma/schema.prisma（role）、stores/auth.ts、views/AppProfileView.vue、views/AppPermissionsView.vue、route roles.ts。
  */
@@ -59,6 +59,18 @@ export const PROFILE_PERMISSIONS: readonly PermissionInfo[] = [
     group: 'level2',
     title: '数据导入与切分',
     description: '上传 CSV + 视频文件夹生成切分计划，确认后输出 txt、实体切片并写入 data_pose / data_video；二级权限，固定仅超级管理员可用。',
+  },
+  {
+    key: 'canExportData',
+    group: 'level2',
+    title: '数据导出',
+    description: '预留权限：后续用于导出标注与终判数据（以最终 label 字段为基）；仅超级管理员可用，导出功能尚未实现。',
+  },
+  {
+    key: 'canManageUsers',
+    group: 'level2',
+    title: '账号创建管理',
+    description: '查看与创建账号（当前只有账号接口按此权限校验；完整账号管理界面、停用与重置密码后续实现）；仅超级管理员可用。',
   },
 ]
 

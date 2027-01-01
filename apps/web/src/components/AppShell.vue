@@ -1,6 +1,6 @@
 <!--
   模块：内部页公共外壳（T05 内部首页与登录跳转 + 个人主页第一版）
-  职责：为 /app 提供顶栏（品牌、三个栏目导航、有权限时的抄送处理入口、账号入口）、RouterView 内容区和全局 AI 问答浮窗。
+  职责：为 /app 提供顶栏（品牌、三个栏目导航、有权限时的抄送处理入口、超管的审计入口、账号入口）、RouterView 内容区和全局 AI 问答浮窗。
   边界：只负责内部页布局与入口；抄送处理页本身再校验权限与后端校验；公开首页/登录页不挂载问答浮窗；业务内容由子路由视图实现。
   关联：appSections.ts、router/index.ts、stores/auth.ts、components/AssistantWidget.vue、views/AppReviewView.vue；ADR-0022、ADR-0024。
 -->
@@ -16,6 +16,7 @@ const auth = useAuthStore()
 
 const avatarText = computed(() => auth.user?.displayName.trim().slice(0, 1) || '宠')
 const canHandleConfuse = computed(() => auth.user?.permissions.canHandleConfuse === true)
+const isSuperAdmin = computed(() => auth.user?.roleCode === 'super_admin')
 
 function isSectionActive(path: string): boolean {
   return route.path === path || route.path.startsWith(`${path}/`)
@@ -78,6 +79,15 @@ function isSectionActive(path: string): boolean {
             :aria-current="isSectionActive('/app/review') ? 'page' : undefined"
           >
             抄送处理
+          </RouterLink>
+          <RouterLink
+            v-if="isSuperAdmin"
+            to="/app/audit"
+            class="app-nav-link"
+            :class="{ 'is-active': isSectionActive('/app/audit') }"
+            :aria-current="isSectionActive('/app/audit') ? 'page' : undefined"
+          >
+            审计记录
           </RouterLink>
         </nav>
 

@@ -1,4 +1,6 @@
 # docs
+> **2027-01-02 最新（三）**：审计扩展与超管审计查询（[ADR-0026](adr/ADR-0026-审计扩展与超管审计查询.md)）、预留数据导出/账号创建管理权限（[ADR-0027](adr/ADR-0027-预留数据导出与账号创建管理权限.md)）、`annotation_result.label` 作为当前最终标签（[ADR-0028](adr/ADR-0028-annotation_result-label作为当前最终标签.md)）、API 连接会话固定 UTC（[ADR-0029](adr/ADR-0029-数据库连接会话固定UTC.md)）已落地。迁移 `20270102034000_audit_reserved_permissions`、`20270102035000_annotation_final_label`、`20270102036000_table_column_comments` 已应用（备份 `runtime-data/backups/nine_axis_label-before-audit-label-comments-20270102-034040.dump`）；新增仅超管 `/app/audit` 与 `GET /api/audit-logs`、role 审计触发器和登录/账号/CSV 计划白名单事件；满五票多数≥3 与管理员终判写入 `label`（未决保持 NULL）；8 表/80 列/枚举 COMMENT 全覆盖；根 typecheck/build 通过；隔离测试库全量 API **24 文件 / 145 项通过**，无头 Edge **34 项通过**；业务库 8 账号/227 窗/8 标注（`label` 非空 1 条）/1 终判/6 计件/38 审计；临时测试库已删除。
+>
 > **2027-01-02 最新（二）**：查看他人结果改为一级可配置权限（[ADR-0025](adr/ADR-0025-查看他人结果改为一级可配置权限.md)）——复用 `can_view_others_results`；迁移 `20270102023000_admin_view_others_results` 已应用，普通管理员默认开启、标注员默认关闭、超级管理员固定开启；全量 API 测试 **23 文件 / 135 项通过**，无头 Edge **9 项**通过；姿态页“其他标注员结果”按权限展示标签和显示名，五票锁定/管理员终判/抄送页未变。
 >
 > **2027-01-02 最新（一）**：切分中断恢复与单实例锁（[ADR-0021](adr/ADR-0021-CSV切分一致性与计划单实例并发.md)）、五人众数抄送与管理员终判（[ADR-0022](adr/ADR-0022-五人众数抄送与管理员终判.md)）、单张共享审计与备份边界（[ADR-0023](adr/ADR-0023-标注并发审计与备份边界.md)）、AI 问答浮窗（[ADR-0024](adr/ADR-0024-AI问答浮窗与外部模型接入.md)）已落地。迁移 `20270102000000_annotation_confuse_admin_review_audit` 新增 `role.can_handle_confuse`、`annotation_result.is_confuse/confuse_at/labeler_N_updated_at`、`admin_annotation_result`、共享 `audit_log`；新增 `/api/admin/annotations`、`/app/review`、`POST /api/assistant/ask` 与全局 AI 浮窗。全量 API 测试在独立临时测试库 **23 文件 / 133 项通过**；无头 Edge 界面 14 项通过（真实 AI 回答、权限开关、管理员/标注员布局）；业务库账号密码未被测试重置。RAG 知识库/向量检索仍未实现，当前只是无知识库的 AI 浮窗问答。详见下方索引与 `docs/架构评审-2027-01-01.md` 逐项修复复核。
@@ -27,7 +29,7 @@
 - [PRD/PRD_标注知识助手_RAG_v0.1.md](PRD/PRD_标注知识助手_RAG_v0.1.md) —— **RAG 知识助手设计草案（2027-01-01，仍未实现）**：公司信息与姿态/音频边界知识；受管知识条目、检索带出处、拒答；无 Agent/工具调用、不写标注；当前先实现了无知识库的 AI 问答浮窗（ADR-0024），RAG 本体待后续
 - [PRD/](PRD/README.md) —— PRD 目录
 - [tasks.md](tasks.md) —— **2–3 周实施任务流**（旧排期；2026-12-22 数据模型重置说明见文首）；含 M1–M20 覆盖、审核问题与 PRD 冲突清单
-- [数据模型对齐.md](数据模型对齐.md) —— **当前数据模型（已落地）**：核心五表 + `data_video` + `admin_annotation_result` + 共享 `audit_log` 字段字典、权限矩阵、五人抄送/行锁/CAS、备份与扩展边界（2027-01-02 更新）
+- [数据模型对齐.md](数据模型对齐.md) —— **当前数据模型（已落地）**：核心五表 + `data_video` + `admin_annotation_result` + 共享 `audit_log` 字段字典、权限矩阵（含两个预留权限）、`label` 最终标签、五人抄送/行锁/CAS、审计与扩展边界（2027-01-02 后续更新；8 表/80 列已加中文 COMMENT）
 - [开发过程记录.md](开发过程记录.md) —— 每个编码阶段的人工可读流水（命令、改动、验证、截图说明；敏感值不记录）
 - [性能记录-姿态窗口切换.md](性能记录-姿态窗口切换.md) —— 姿态标注“点下一段”实测耗时、预取效果与复现方法
 - [性能记录-标注写入.md](性能记录-标注写入.md) —— 标注写入 DB 层基准（逐窗单条 vs 5 条批量，2027-01-01）与“保持逐窗即时写”结论
@@ -36,7 +38,7 @@
 - [架构评审-2027-01-01.md](架构评审-2027-01-01.md) —— 2027-01-01 架构评审与设计风险清单（首评 12:13；2027-01-02 修复复核：已在 §3.1~§3.4 写出修复结果/验证/残留，执行恢复、并发/时间口径、计划互斥已修复或限定单实例，生产化事项仍部分保留）
 - [交接文档.md](交接文档.md) —— 会话交接进度与下一步
 - [glossary.md](glossary.md) —— 术语表（分段/集群/计数器/聚合策略/封存/返工/离职状态机，含英文字段名对照）
-- [adr/](adr/README.md) —— 架构决策记录（ADR-0001~0025；新增 **ADR-0021 CSV切分一致性与计划单实例并发**、**ADR-0022 五人众数抄送与管理员终判**、**ADR-0023 标注并发审计与备份边界**、**ADR-0024 AI问答浮窗与外部模型接入**、**ADR-0025 查看他人结果改为一级可配置权限**）
+- [adr/](adr/README.md) —— 架构决策记录（ADR-0001~0029；新增 **ADR-0026 审计扩展与超管审计查询**、**ADR-0027 预留数据导出与账号创建管理权限**、**ADR-0028 annotation_result.label 作为当前最终标签**、**ADR-0029 数据库连接会话固定 UTC**；此前 0021~0025 为切分一致性、五人终判、共享审计、AI 问答、查看他人结果权限）
 - [guides/](guides/README.md) —— 运维与开发手册；已含 [模块注释规范.md](guides/模块注释规范.md) 与 [数据备份与恢复.md](guides/数据备份与恢复.md)；定时备份/部署手册等规划中
 - 部署层边界占位：[../deploy/README.md](../deploy/README.md)（Nginx 草案；Nginx/Redis/PostgreSQL/Worker 职责划分；当前未启用）
 

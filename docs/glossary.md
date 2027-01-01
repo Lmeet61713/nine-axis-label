@@ -4,6 +4,22 @@
 
 > 主术语旧口径以《PRD_视频标注管理系统_核心功能模块方案_v2.7》（`docs/PRD/`）为旧业务需求参考，本表是面向工程实现的速查口径，不替代 PRD 或当前五表模型；2026-12-22 起当前数据模型与阶段口径以 ADR-0008 + [数据模型对齐.md](数据模型对齐.md) 为准。
 
+## 2027-01-02 当前实现术语（工程速查）
+
+> 以下为当前实施口径；与下方旧 PRD 术语冲突时，以本表、[数据模型对齐.md](数据模型对齐.md) 与当前 ADR 为准。
+
+| 术语 | 英文 / 字段名 | 定义 | 出处 |
+|---|---|---|---|
+| 当前最终标签 | `annotation_result.label` | 下游导出基字段：满五票最高众数≥3 时写多数标签；管理员终判后写最终标签；未定稿/抄送待终判保持 NULL；不是第六票，不替代五票原始列 | ADR-0028 |
+| 管理员终判 | `admin_annotation_result` / `final_label` | 普通管理员对五票无多数抄送案件的一次性最终判定，独立成表、不改五票、不计件；终判同事务同步 `annotation_result.label`；当前不可改判/撤销 | ADR-0022、ADR-0028 |
+| 共享审计 | `audit_log` | 单张只增审计表：标注/管理员终判/角色权限触发器 + 登录、改密、建号、注销、CSV 计划应用白名单事件；拒绝 UPDATE/DELETE/TRUNCATE（DB owner 仍可绕过） | ADR-0023、ADR-0026 |
+| 审计操作者 | `actor_user_id` / `db_user` | 应用事务内设置 `app.actor_user_id`；直接 SQL 改库 actor 为空但记录数据库用户；已删账号历史 actor 仍保留 user_id（不建 FK） | ADR-0023、ADR-0026 |
+| 超管审计记录页 | `/app/audit` / `GET /api/audit-logs` | 仅 active `super_admin` 可查询/查看（未登录 401、其他角色 403）；支持实体/动作/操作者/日期过滤、分页、展开 old/new JSON；只读 | ADR-0026 |
+| 预留数据导出权限 | `can_export_data` / `canExportData` | 二级固定权限（预留），当前仅 `super_admin` 为 true；导出功能/页面尚未实现 | ADR-0027 |
+| 预留账号创建管理权限 | `can_manage_users` / `canManageUsers` | 二级固定权限（预留），当前仅 `super_admin` 为 true；`GET/POST /api/auth/users` 按此校验，完整账号管理页面/停用/重置密码尚未实现 | ADR-0026、ADR-0027 |
+| UTC 连接会话 | `options: '-c timezone=UTC'` | API 的 Prisma PG 连接固定会话 UTC，避免本地 +08 时区导致读取与日期筛选快 8 小时；不改服务器时区与历史数据，落实 ADR-0002 | ADR-0029 |
+| 小集群（提案，未实现） | `pose_cluster` / `data_pose.cluster_id` / `cluster_seq` | 建议按时间顺序每 N=5 个姿态窗口生成不可变导航/分组单元（追加不重排、允许短尾），保留每窗五票；不是“一集群一人标一次即定稿”，本轮不建表/不写码 | 待评审（交接文档提案） |
+
 ## 旧称映射说明
 
 | 旧称 / 旧口径 | 现行术语 | 生效版本 |

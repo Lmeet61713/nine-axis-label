@@ -1,8 +1,8 @@
 <!--
   模块：权限总览与权限管理页（/app/profile/permissions，权限分级 · 2026-12-31）
-  职责：按通用/一级/二级权限分组展示当前账号权限；超管视角可加载三角色权限矩阵，并用左右开关分别控制普通管理员/标注员的一级权限（标注数据、可视化前端元数据、处理抄送标注、查看他人结果），二级权限仅展示锁定卡片；非超管只读展示自己的权限状态。
+  职责：按通用/一级/二级权限分组展示当前账号权限；超管视角可加载三角色权限矩阵，并用左右开关分别控制普通管理员/标注员的一级权限（标注数据、可视化前端元数据、处理抄送标注、查看他人结果），二级权限仅展示锁定卡片（含预留的数据导出、账号创建管理，无开关）；非超管只读展示自己的权限状态。
   边界：不直接修改本地权限位，所有开关调用 PATCH /api/roles/:roleCode/permissions 由后端校验并写 role 表；不改用户、不执行切分；canImportSplit 超管视角仍保留进入导入页链接。
-  关联：profilePermissions.ts、stores/auth.ts、routes/roles.ts、routes/auth.ts、router/index.ts、docs/adr/ADR-0016、ADR-0025。
+  关联：profilePermissions.ts、stores/auth.ts、routes/roles.ts、routes/auth.ts、router/index.ts、docs/adr/ADR-0016、ADR-0025、ADR-0027。
 -->
 <script setup lang="ts">
 import axios from 'axios'

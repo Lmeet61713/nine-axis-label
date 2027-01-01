@@ -1,13 +1,15 @@
 # api
-> **2027-01-02 权限调整（最新）**：查看他人结果从二级固定改为一级可配置（ADR-0025），普通管理员默认开、标注员默认关、超管固定开；迁移 `20270102023000_admin_view_others_results` 已应用，全量 API **23 文件 / 135 项通过**。
+> **2027-01-02 后续（最新）**：审计扩展与超管查询（ADR-0026）、预留 `canExportData`/`canManageUsers` 二级固定权限（ADR-0027）、`annotation_result.label` 最终标签（ADR-0028）、全表/列/枚举 COMMENT 与 Prisma `///` 注释、API 连接会话固定 UTC（ADR-0029）已落地；迁移 `20270102034000_audit_reserved_permissions`、`20270102035000_annotation_final_label`、`20270102036000_table_column_comments` 已应用。业务库当前 8 账号/227 窗/8 标注（label 非空 1 条：`跑`）/1 管理员终判/6 计件/38 审计（含界面验证登录事件）；隔离库全量 API **24 文件 / 145 项通过**，无头 Edge **34 项通过**。
 >
-> **2027-01-02 当前状态**：新增标注行锁/乐观 token/五人冻结与抄送、管理员终判独立表、共享审计、单实例切分执行与启动对账、AI 问答浮窗；新增迁移 `20270102000000_annotation_confuse_admin_review_audit` 与 `20270102023000_admin_view_others_results`。当前有 **8 个业务表**（核心五表 + `data_video`、`admin_annotation_result`、`audit_log`），API 全量测试在隔离库 **23 文件 / 135 项通过**，真实 AI 调用与界面检查通过。业务库当前 8 账号、8 条标注结果、6 条计件、227 窗、`admin_annotation_result` 0、`audit_log` 10（只增；2 条满五票抄送待终判）。
+> **2027-01-02 权限调整（上一轮）**：查看他人结果从二级固定改为一级可配置（ADR-0025），普通管理员默认开、标注员默认关、超管固定开；迁移 `20270102023000_admin_view_others_results` 已应用。
 >
-> 下面从「2027-01-01 状态」起至「数据库进度」是**按日期追加的历史流水**，其中“只输出 txt / 固定 2 秒 / 一人一结果 / 只 labeler 可写 / 99 tests”等已被后续实现取代；当前契约以本段、[ADR-0021~0025](../../docs/adr/README.md) 与源码为准。
+> **2027-01-02 上一轮状态（历史）**：新增标注行锁/乐观 token/五人冻结与抄送、管理员终判独立表、共享审计、单实例切分执行与启动对账、AI 问答浮窗；新增迁移 `20270102000000_annotation_confuse_admin_review_audit` 与 `20270102023000_admin_view_others_results`。当前有 **8 个业务表**（核心五表 + `data_video`、`admin_annotation_result`、`audit_log`），API 全量测试在隔离库 **23 文件 / 135 项通过**，真实 AI 调用与界面检查通过。业务库当时 8 账号、8 条标注结果、6 条计件、227 窗、`admin_annotation_result` 0、`audit_log` 10（只增；2 条满五票抄送待终判）。
+>
+> 下面从「2027-01-01 状态」起至「数据库进度」是**按日期追加的历史流水**，其中“只输出 txt / 固定 2 秒 / 一人一结果 / 只 labeler 可写 / 99 tests”等已被后续实现取代；当前契约以本段、[ADR-0021~0029](../../docs/adr/README.md) 与源码为准。
 > 历史状态（2027-01-01）：**普通管理员默认具备标注权限（ADR-0020）**：迁移把 `role.admin.can_label` 置 true（仍受超管权限页开关管理，二级权限仍仅超管）；更早同日：统一标注员身份 + 动态空列（ADR-0019，所有 `can_label` 账号 annotator / admin / labeler_1..5 / super_admin 均可标注，按窗口动态占最小空列并写入 `labeler_N_user_id`）、多标注员结果列与追责字段（ADR-0017/0018）、权限分级与数据资产接口（ADR-0016）：`role` 新增 `vision_data`（默认 true），`GET/PATCH /api/roles/permissions` 仅超管可管理一级权限（canLabel、visionData），`GET /api/data-assets` 仅超管读取姿态按秒数聚合；2026-12-31 基础姿态标注已接入；2026-12-28：CSV 切分计划 API 已接入并跑通（ADR-0015）：`data` 更名 `data_pose`，新增 `data_pose.video_id` 与 `data_video.materialized`；`POST /api/split-plans` 上传 CSV + 视频/输出目录 → 异步扫描 2 秒窗计划 → 页面审阅 → 确认执行只输出 txt 并写两表。开发登录/个人主页/离线 MP4 切片/姿态实验切片预览保持可用；正式标注、分配接口与物理视频切片仍待后续。
 
 ## 目的
-Node + TypeScript 业务 API 服务：前端所有业务请求的唯一后端入口，负责鉴权、数据导入、标注、计数、管理等后续能力。当前提供脚手架接口、开发登录/会话、超管建号、个人主页账户接口、CSV 切分计划接口、旧离线视频切片接口与**姿态实验切片预览/媒体接口**，并已接通本机 PostgreSQL 16（Prisma 7）；数据库当前为五张最小核心表（`role` / `user` / `data_pose` / `annotation_result` / `salary_counter`）+ 媒体/窗口引用表 `data_video`。
+ Node + TypeScript 业务 API 服务：前端所有业务请求的唯一后端入口，负责鉴权、数据导入、标注、计数、管理、审计等能力。当前提供开发登录/会话、`canManageUsers` 权限下的账号列表/建号、个人主页账户接口、CSV 切分计划接口、姿态预览/标注/管理员终判、权限矩阵、仅超管审计查询、旧离线视频切片接口与 AI 问答，并已接通本机 PostgreSQL 16（Prisma 7）；数据库当前为 8 张业务表（五张核心表 + `data_video` + `admin_annotation_result` + `audit_log`）。
 
 ## 技术栈
 - **Fastify 5 + TypeScript + Zod**（不选 NestJS：学习负担重；不选 Express：TS/校验需更多胶水）
@@ -18,15 +20,15 @@ Node + TypeScript 业务 API 服务：前端所有业务请求的唯一后端入
 
 ## 当前 API 状态（2027-01-02）
 
-- **标注写入** `PUT /api/pose/clips/:videoId/annotation`：`can_label` 可写；事务内 INSERT ON CONFLICT + SELECT FOR UPDATE 串行同窗；按 user_id 找本人槽，首次动态占空槽/期望空槽（被占 409 `SLOT_LOCKED`，满五 409 `WINDOW_FULL`），首次占列才计件；改标签必须带 `expectedUpdatedAt`（不符 409 `ANNOTATION_OUT_OF_DATE`），满五后改值 409 `WINDOW_FROZEN`，同标签重试幂等；第 5 票按最高众数写 `is_confuse/confuse_at`（≤2）或读取时多数定稿（≥3）。
+- **标注写入** `PUT /api/pose/clips/:videoId/annotation`：`can_label` 可写；事务内 INSERT ON CONFLICT + SELECT FOR UPDATE 串行同窗；按 user_id 找本人槽，首次动态占空槽/期望空槽（被占 409 `SLOT_LOCKED`，满五 409 `WINDOW_FULL`），首次占列才计件；改标签必须带 `expectedUpdatedAt`（不符 409 `ANNOTATION_OUT_OF_DATE`），满五后改值 409 `WINDOW_FROZEN`，同标签重试幂等；第 5 票同事务按最高众数写 `label=多数标签`（≥3）或写 `is_confuse/confuse_at` 且 `label=NULL`（≤2，进入抄送）。
 - **姿态列表** `GET /api/pose/clips`：补 `updatedAt`、`filledSlots`、`isConfuse`、`voteState`、`finalLabel`、`finalizedBy`；其他槽位的标签/姓名仅向 `canViewOthersResults` 返回（普通管理员默认开、标注员默认关、超管固定开；ADR-0025），关闭时仍返回占用数、状态与最终标签。
-- **管理员** `GET/POST /api/admin/annotations`：需 `canHandleConfuse`；待办/已处理、来源编号、类型、五票及分布、终判/处理人/时间；POST 在行锁内校验满五票且抄送、未处理，写 `admin_annotation_result`（不改五票/不计件、首判不可改）；当前只支持 `label_type=0`，音频 1 返回不支持。
-- **权限** `role.can_handle_confuse`：admin 默认 true、annotator 默认 false、super_admin 锁定 true；`can_view_others_results` 已按 ADR-0025 改为一级可配置（admin 默认 true、annotator 默认 false、super_admin 固定 true）；`GET/PATCH /api/roles/permissions`、`/api/auth/me` 与前端权限页已同步；`can_label` 等旧权限保留。
-- **审计**：共享 `audit_log` + 标注/管理员终判的 INSERT/UPDATE/DELETE 触发器；事务内设 `app.actor_user_id`；应用无改删接口，审计表拒绝 UPDATE/DELETE/TRUNCATE；`DELETE /api/auth/me` 对有冻结票/管理员终判的账号返回 409。
+- **管理员** `GET/POST /api/admin/annotations`：需 `canHandleConfuse`；待办/已处理、来源编号、类型、五票及分布、终判/处理人/时间；POST 在行锁内校验满五票且抄送、未处理，写 `admin_annotation_result` 并在同一事务把 `annotation_result.label` 同步为终判标签（不改五票/不计件、首判不可改）；当前只支持 `label_type=0`，音频 1 返回不支持。
+- **权限** `role.can_handle_confuse`：admin 默认 true、annotator 默认 false、super_admin 锁定 true；`can_view_others_results` 已按 ADR-0025 改为一级可配置（admin 默认 true、annotator 默认 false、super_admin 固定 true）；`can_export_data`、`can_manage_users` 为 ADR-0027 新增的二级固定权限（仅 super_admin true，不可经 PATCH 修改）；`GET/POST /api/auth/users` 改为按 `canManageUsers` 校验；`GET/PATCH /api/roles/permissions`、`/api/auth/me` 与前端权限页已同步；`can_label` 等旧权限保留。
+- **审计**：共享 `audit_log` + 标注/管理员终判/`role` 的 INSERT/UPDATE/DELETE 触发器；应用层白名单事件（登录成功/失败、改密、建号、注销、CSV 计划创建/确认/取消，字段不含密码/哈希/Cookie/密钥）；事务内设 `app.actor_user_id`；新增仅超管 `GET /api/audit-logs`（分页、实体/动作/操作者/日期过滤）与 `/app/audit` 页面；应用无改删接口，审计表拒绝 UPDATE/DELETE/TRUNCATE；`DELETE /api/auth/me` 对有冻结票/管理员终判的账号返回 409。
 - **CSV 切分**：执行改为 staging 续切与哈希 → 同卷硬链接发布校验 → 最后单一 DB 事务；manifest/进度、三态 DB、启动对账、安全清理、组快照三类产物、`diffWindows` 真实 `endMs`；`server.ts` 用 PostgreSQL session advisory lock 的单实例 + 生命周期互斥。详见 [src/split/README.md](src/split/README.md)。
 - **AI 问答** `POST /api/assistant/ask`：active 登录；问题 1–1000 字、每用户 60 秒 10 次；服务端调 OpenAI 兼容 `/chat/completions`（默认 DeepSeek `deepseek-flash`，env 可覆盖），无知识库/RAG/引用、单轮不落库；密钥只在服务端 env，不返回/不记录；未配置 503、上游错误/超时脱敏为 502/504。
-- **迁移/表**：`20270102000000_annotation_confuse_admin_review_audit` 新增标注/终判/审计字段与两表，`20270102023000_admin_view_others_results` 把 admin 的 `can_view_others_results` 置 true（down 回 false）；均附 `down.sql`；迁移前已备份。
-- **验证**：隔离临时测试库全量 **23 文件 / 135 项通过**（含权限调整后的 role-permissions 8 项、annotations 18 项、core-schema 10 项）；权限页三身份可见性无头 Edge 9 项通过，前一轮 AI/页面 14 项通过；API 已重启健康。测试不用业务库账号密码。
+- **迁移/表**：`20270102034000_audit_reserved_permissions` 增加两预留权限列、role 审计触发器、审计查询索引并放宽 `audit_log.action` CHECK；`20270102035000_annotation_final_label` 回填/同步最终 `label` 并建 `annotation_result_label_idx`；`20270102036000_table_column_comments` 为 8 张业务表、80 列与 `user_status` 枚举写入中文 COMMENT；均附 `down.sql`。**连接会话固定 UTC**（`db/prisma.ts` 的 `-c timezone=UTC`，ADR-0029）修复 Prisma 读取/日期筛选快 8 小时。当前共 12 个迁移。
+- **验证**：隔离临时测试库全量 **24 文件 / 145 项通过**（新增 audit.test.ts 9 项；annotations 18、admin-review 6、role-permissions 8、core-schema 11、split-plans 11 等）；无头 Edge **34 项通过**（审计页筛选/展开/分页/日期、标签回填详情、两张预留权限卡、管理员/标注员无入口且 403、原页面可用）；API 已用新代码重启健康。测试不用业务库账号密码。
 
 ## 历史接口明细（按日期追加；当前契约以上节为准）
 - `src/server.ts`：加载/校验环境变量，监听 `127.0.0.1:${PORT}`（默认 3000）；SIGINT/SIGTERM 时关闭 app 与数据库连接池

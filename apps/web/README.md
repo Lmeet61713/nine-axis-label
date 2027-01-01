@@ -1,5 +1,7 @@
 # web
-> **2027-01-02 权限调整（最新）**：`profilePermissions.ts` 把“查看他人结果”从二级锁定移到一级权限；超管可分别开关普通管理员（默认开）和标注员（默认关），超管固定开。管理员姿态页可见其他槽位标签与标注人显示名，标注员默认不可见；无头 Edge **9 项**检查通过，根 `typecheck`/`build` 通过。
+> **2027-01-02 后续（最新）**：新增仅超管 `/app/audit` 审计记录页（筛选、分页、展开旧/新 JSON、只读）；顶栏在原导航后为超管增加“审计记录”；权限页二级权限新增“数据导出”“账号创建管理”两张锁定卡（预留，无开关）；`AuthUser.permissions` 增 `canExportData`/`canManageUsers`。无头 Edge **34 项**检查通过（含审计筛选/展开/分页/日期、非超管拒绝、原页面冒烟），`vue-tsc --noEmit`/build 通过。
+>
+> **2027-01-02 权限调整（上一轮）**：`profilePermissions.ts` 把“查看他人结果”从二级锁定移到一级权限；超管可分别开关普通管理员（默认开）和标注员（默认关），超管固定开。管理员姿态页可见其他槽位标签与标注人显示名，标注员默认不可见；无头 Edge **9 项**检查通过，根 `typecheck`/`build` 通过。
 >
 > **2027-01-02 当前状态（上一轮）**：新增 `/app/review` 抄送终判页（仅 `canHandleConfuse` 可见）、`AssistantWidget.vue` 全局 AI 问答浮窗（内部页右下角、单轮、未接知识库）、姿态页满 5 票冻结/过期 token/众数/抄送/管理员终判状态提示、权限页“处理抄送标注”开关；顶栏在原三栏目后按权限显示“抄送处理”。`vue-tsc --noEmit`、生产 build 通过；无头 Edge 14 项通过（真实 AI 回答、权限开关默认值、管理员空态、标注员拒绝态、公开首页无浮窗；无 page error）。
 >
@@ -25,6 +27,14 @@
 - `profilePermissions.ts` / `AppPermissionsView.vue`：一级权限现含“处理抄送标注”（`canHandleConfuse`）与“查看他人结果”（`canViewOthersResults`，2027-01-02 从二级上移；admin 默认开、annotator 默认关、超管固定开）；`AuthUser.permissions`、`poseClips.ts` DTO 同步新字段/新权限。
 - `AppShell.vue`：三业务栏目保留；有 `canHandleConfuse` 时在导航追加“抄送处理”，并挂载 `AssistantWidget`。
 - 验证：类型检查与 build 通过；无头 Edge 14 项通过；截图/JSON 结果位于运行时忽略目录 `runtime-data/verification-20270102/`；控制台 401 为登录页正常 `/api/auth/me` 探测、404 为既有 favicon 缺失，无页面异常。
+
+## 2027-01-02 后续增量（审计页、预留权限卡）
+
+- `src/views/AppAuditView.vue` + 路由 `/app/audit`：仅 `super_admin`；读取 `GET /api/audit-logs`，支持实体/动作/操作者/开始-结束日期筛选与分页；点击行展开 `old_row`/`new_row` JSON；操作者下拉来自 `GET /api/auth/users`；非超管显示拒绝态且不发审计请求；只读、不改删。
+- `src/components/AppShell.vue`：顶栏在“抄送处理”之后按 `isSuperAdmin` 增加“审计记录”导航。
+- `src/profilePermissions.ts` / `AppPermissionsView.vue`：二级权限新增“数据导出”“账号创建管理”两张锁定卡（`canExportData`、`canManageUsers`，固定仅超管，无开关；导出与完整账号管理均未实现）；一级权限仍为四项。
+- `src/stores/auth.ts`：权限类型补 `canExportData`、`canManageUsers`；`router/index.ts` 注册 `app-audit`；`AppPermissionsView.vue`/`AppAuditView.vue` 顶部模块注释同步。
+- 验证：`vue-tsc --noEmit`、build 通过；无头 Edge（`runtime-data/verify-audit-20270102.py`）**34 项通过**，截图/结果在 `runtime-data/verification-20270102/`；审计页日期筛选依赖 API 连接会话 UTC（ADR-0029）。
 
 ## 当前内容（历史流水，至 2027-01-01；当前增量见上）
 

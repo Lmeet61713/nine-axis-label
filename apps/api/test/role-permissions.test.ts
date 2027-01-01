@@ -21,6 +21,8 @@ type RoleSnapshot = {
   canImportSplit: boolean
   visionData: boolean
   canHandleConfuse: boolean
+  canExportData: boolean
+  canManageUsers: boolean
 }
 
 interface PermissionsResponse {
@@ -34,6 +36,8 @@ interface PermissionsResponse {
       canImportSplit: boolean
       visionData: boolean
       canHandleConfuse: boolean
+      canExportData: boolean
+      canManageUsers: boolean
     }
   }>
 }
@@ -110,6 +114,8 @@ afterAll(async () => {
           canImportSplit: role.canImportSplit,
           visionData: role.visionData,
           canHandleConfuse: role.canHandleConfuse,
+          canExportData: role.canExportData,
+          canManageUsers: role.canManageUsers,
         },
       })
       .catch((error: unknown) => {
@@ -149,6 +155,8 @@ describe('角色权限管理接口', () => {
       canImportSplit: false,
       visionData: true,
       canHandleConfuse: true,
+      canExportData: false,
+      canManageUsers: false,
     })
     expect(annotator?.permissions).toMatchObject({
       canLabel: true,
@@ -157,6 +165,8 @@ describe('角色权限管理接口', () => {
       canImportSplit: false,
       visionData: true,
       canHandleConfuse: false,
+      canExportData: false,
+      canManageUsers: false,
     })
     expect(superAdmin?.permissions).toEqual({
       canLabel: true,
@@ -165,6 +175,8 @@ describe('角色权限管理接口', () => {
       canImportSplit: true,
       visionData: true,
       canHandleConfuse: true,
+      canExportData: true,
+      canManageUsers: true,
     })
   })
 
@@ -236,12 +248,12 @@ describe('角色权限管理接口', () => {
     expect((annotatorMeOff.json() as { user: { permissions: { canViewOthersResults: boolean } } }).user.permissions.canViewOthersResults).toBe(false)
   })
 
-  it('超级管理员自身权限锁定不可改；查看他人结果已是一级权限，其余二级权限仍不可改', async () => {
+  it('超级管理员自身权限锁定不可改；查看他人结果已是一级权限，其余二级及预留权限仍不可改', async () => {
     const locked = await patchPermissions(cookies.super_admin, 'super_admin', { visionData: false })
     expect(locked.statusCode).toBe(403)
     expect(locked.json()).toMatchObject({ error: 'ROLE_LOCKED' })
 
-    for (const key of ['canViewProgress', 'canImportSplit'] as const) {
+    for (const key of ['canViewProgress', 'canImportSplit', 'canExportData', 'canManageUsers'] as const) {
       const readonly = await patchPermissions(cookies.super_admin, 'annotator', { [key]: true })
       expect(readonly.statusCode).toBe(400)
       expect(readonly.json()).toMatchObject({ error: 'PERMISSION_READONLY' })

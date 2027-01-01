@@ -1,17 +1,17 @@
 /**
- * 模块：开发期登录、会话与个人账户路由（T04 + 个人主页第一版）
- * 职责：登录/退出/me；当前用户本月每日标注活动统计；超管列出与创建账号；当前用户修改密码、注销账号（开发期；冻结五人票或处理过管理员终判的账号拒绝注销以防清空证据）。
- * 边界：只做账号密码校验、签名 Cookie 会话、超管建号与开发期自助账户操作；不做短信、自助注册、限流、会话表/全局吊销；不返回 passwordHash。
+ * 模块：开发期登录、会话与个人账户路由（T04 + 个人主页第一版 + 审计事件）
+ * 职责：登录/退出/me；当前用户本月每日标注活动统计；canManageUsers 权限下查看/创建账号；当前用户修改密码、注销账号（冻结五人票或处理过管理员终判的账号拒绝注销以防清空证据）；登录成功/失败、改密、建号、注销写入共享 audit_log（白名单字段，不记录凭据）。
+ * 边界：只做账号密码校验、签名 Cookie 会话、权限控制的建号与开发期自助账户操作；不做短信、自助注册、限流、会话表/全局吊销；不返回 passwordHash。
  * 关联：user / role / annotation_result / salary_counter；apps/api/src/auth/*；开发登录方案（2026-12-22）、个人主页第一版（2026-12-23）。
  */
-import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
+import type { FastifyInstance } from 'fastify'
 import { z } from 'zod'
 import { hashPassword, verifyPassword } from '../auth/password.ts'
 import { getMonthlyActivity } from '../auth/activity.ts'
 import { FULL_FIVE_LABELS_WHERE } from '../auth/annotationState.ts'
 import { slotClearData, slotUserWhere, userSlotsWhere, type LabelerSlot } from '../auth/labelerSlot.ts'
-import { findSessionUser } from '../auth/require-user.ts'
-import { setAuditActor } from '../db/audit.ts'
+import { findSessionUser, requirePermission } from '../auth/require-user.ts'
+import { setAuditActor, writeAuditEvent } from '../db/audit.ts'
 import {
   clearSessionCookie,
   createSessionCookie,
@@ -49,6 +49,8 @@ type RoleSummary = {
   canImportSplit: boolean
   visionData: boolean
   canHandleConfuse: boolean
+  canExportData: boolean
+  canManageUsers: boolean
 }
 
 type UserWithRole = {
@@ -72,6 +74,8 @@ function publicUser(user: UserWithRole) {
       canImportSplit: user.role.canImportSplit,
       visionData: user.role.visionData,
       canHandleConfuse: user.role.canHandleConfuse,
+      canExportData: user.role.canExportData,
+      canManageUsers: user.role.canManageUsers,
     },
   }
 }
@@ -89,19 +93,6 @@ class AccountDeleteBlockedError extends Error {
 export async function authRoutes(app: FastifyInstance): Promise<void> {
   const env = loadEnv()
 
-  async function superAdmin(request: FastifyRequest, reply: FastifyReply) {
-    const user = await findSessionUser(request)
-    if (!user) {
-      await reply.code(401).send({ error: 'UNAUTHENTICATED', message: '未登录或登录已过期' })
-      return null
-    }
-    if (user.role.roleCode !== 'super_admin') {
-      await reply.code(403).send({ error: 'FORBIDDEN', message: '只有超级管理员可以管理账号' })
-      return null
-    }
-    return user
-  }
-
   app.post('/api/auth/login', async (request, reply) => {
     const parsed = loginSchema.safeParse(request.body)
     if (!parsed.success) {
@@ -111,10 +102,44 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
     const user = await prisma.user.findUnique({ where: { username }, include: { role: true } })
     const passwordMatches = user ? await verifyPassword(password, user.passwordHash) : false
     if (!user || !passwordMatches) {
+      await prisma.$transaction(async (tx) => {
+        await writeAuditEvent(tx, {
+          entityType: 'auth',
+          entityId: username,
+          action: 'LOGIN_FAILED',
+          newRow: { username, reason: 'invalid_credentials' },
+        })
+      }).catch((auditError: unknown) => {
+        request.log.error({ err: auditError, username }, 'login failure audit write failed')
+      })
       return reply.code(401).send({ error: 'INVALID_CREDENTIALS', message: '账号或密码不正确' })
     }
     if (user.status !== 'active') {
+      await prisma.$transaction(async (tx) => {
+        await writeAuditEvent(tx, {
+          entityType: 'auth',
+          entityId: user.username,
+          action: 'LOGIN_FAILED',
+          newRow: { username: user.username, reason: 'account_disabled' },
+        })
+      }).catch((auditError: unknown) => {
+        request.log.error({ err: auditError, userId: user.userId }, 'login failure audit write failed')
+      })
       return reply.code(403).send({ error: 'ACCOUNT_DISABLED', message: '账号已停用，请联系超级管理员' })
+    }
+    try {
+      await prisma.$transaction(async (tx) => {
+        await writeAuditEvent(tx, {
+          entityType: 'auth',
+          entityId: user.username,
+          action: 'LOGIN_OK',
+          newRow: { username: user.username },
+          actorUserId: user.userId,
+        })
+      })
+    } catch (auditError: unknown) {
+      request.log.error({ err: auditError, userId: user.userId }, 'login audit write failed')
+      return reply.code(500).send({ error: 'AUDIT_WRITE_FAILED', message: '登录审计写入失败，请稍后重试' })
     }
     reply.header('Set-Cookie', createSessionCookie(createSessionToken(user.userId, env.AUTH_SECRET)))
     return reply.send({ user: publicUser(user) })
@@ -152,7 +177,17 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
       return reply.code(400).send({ error: 'NEW_PASSWORD_SAME', message: '新密码不能与当前密码相同' })
     }
     const passwordHash = await hashPassword(newPassword)
-    await prisma.user.update({ where: { userId: user.userId }, data: { passwordHash } })
+    await prisma.$transaction(async (tx) => {
+      await tx.user.update({ where: { userId: user.userId }, data: { passwordHash } })
+      // 只记录改密事件，不读取/保存新旧密码或哈希。
+      await writeAuditEvent(tx, {
+        entityType: 'auth',
+        entityId: user.username,
+        action: 'PASSWORD_CHANGE',
+        newRow: { username: user.username, changed: true },
+        actorUserId: user.userId,
+      })
+    })
     // 当前设备的 Cookie 立即清掉；无状态旧 token 在其他设备上的自然过期限制见 README。
     reply.header('Set-Cookie', clearSessionCookie())
     return { ok: true }
@@ -187,6 +222,19 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
           )
         }
         await setAuditActor(tx, user.userId)
+        await writeAuditEvent(tx, {
+          entityType: 'user',
+          entityId: user.userId,
+          action: 'DELETE',
+          oldRow: {
+            userId: user.userId,
+            username: user.username,
+            displayName: user.displayName,
+            roleCode: user.role.roleCode,
+            status: user.status,
+          },
+          actorUserId: user.userId,
+        })
         for (const slot of [1, 2, 3, 4, 5] as LabelerSlot[]) {
           await tx.annotationResult.updateMany({
             where: slotUserWhere(slot, user.userId),
@@ -221,14 +269,14 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
   })
 
   app.get('/api/auth/users', async (request, reply) => {
-    const viewer = await superAdmin(request, reply)
+    const viewer = await requirePermission(request, reply, 'canManageUsers')
     if (!viewer) return
     const users = await prisma.user.findMany({ include: { role: true }, orderBy: { createdAt: 'asc' } })
     return { users: users.map(publicUser) }
   })
 
   app.post('/api/auth/users', async (request, reply) => {
-    const viewer = await superAdmin(request, reply)
+    const viewer = await requirePermission(request, reply, 'canManageUsers')
     if (!viewer) return
     const parsed = createUserSchema.safeParse(request.body)
     if (!parsed.success) {
@@ -237,15 +285,32 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
     const role = await prisma.role.findUnique({ where: { roleCode: parsed.data.roleCode } })
     if (!role) return reply.code(400).send({ error: 'INVALID_ROLE', message: '角色不存在' })
     try {
-      const user = await prisma.user.create({
-        data: {
-          username: parsed.data.username,
-          displayName: parsed.data.displayName,
-          roleId: role.roleId,
-          status: 'active',
-          passwordHash: await hashPassword(parsed.data.password),
-        },
-        include: { role: true },
+      const passwordHash = await hashPassword(parsed.data.password)
+      const user = await prisma.$transaction(async (tx) => {
+        const created = await tx.user.create({
+          data: {
+            username: parsed.data.username,
+            displayName: parsed.data.displayName,
+            roleId: role.roleId,
+            status: 'active',
+            passwordHash,
+          },
+          include: { role: true },
+        })
+        await writeAuditEvent(tx, {
+          entityType: 'user',
+          entityId: created.userId,
+          action: 'CREATE',
+          newRow: {
+            userId: created.userId,
+            username: created.username,
+            displayName: created.displayName,
+            roleCode: created.role.roleCode,
+            status: created.status,
+          },
+          actorUserId: viewer.userId,
+        })
+        return created
       })
       return reply.code(201).send({ user: publicUser(user) })
     } catch (error: unknown) {

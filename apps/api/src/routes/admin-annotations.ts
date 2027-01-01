@@ -1,6 +1,6 @@
 /**
  * 模块：抄送标注管理员待办与终判路由（五人冲突抄送 · 2027-01-02）
- * 职责：仅 canHandleConfuse 可读/处理抄送案件；GET /api/admin/annotations 按 labelType/status 分页返回来源编号、标注类型、五票、分布、终判；POST 在行锁事务内校验满五票抄送且未处理，插入 admin_annotation_result（不改五票、不计件）。
+ * 职责：仅 canHandleConfuse 可读/处理抄送案件；GET /api/admin/annotations 按 labelType/status 分页返回来源编号、标注类型、五票、分布、终判；POST 在行锁事务内校验满五票抄送且未处理，插入 admin_annotation_result 并把管理员最终标签同步到 annotation_result.label（不改五票、不计件）。
  * 边界：本轮只开放 label_type=0 姿态；label_type=1 明确不支持（表字段预留）；不扩大 canViewOthersResults，只给有权限者在案件范围内看五票；无改判/撤销接口；不写标注结果、data_pose/data_video 或 labels_txt。
  * 关联：auth/annotationState.ts、auth/labelerSlot.ts、db/audit.ts、routes/pose-annotations.ts、routes/pose-clips.ts；ADR-0022。
  */
@@ -189,6 +189,11 @@ export async function adminAnnotationRoutes(app: FastifyInstance): Promise<void>
               handledByUserId: viewer.userId,
             },
             include: { handledBy: { select: { displayName: true, username: true } } },
+          })
+          // label 是下游导出用的“当前最终标签”快照；管理员终判证据仍在独立表，五票列完全不动。
+          await tx.annotationResult.update({
+            where: { dataId: sourceId },
+            data: { label: finalLabel },
           })
           return created
         },

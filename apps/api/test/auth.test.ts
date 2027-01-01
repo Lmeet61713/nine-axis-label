@@ -88,6 +88,8 @@ describe('开发登录与超管建号', () => {
       canImportSplit: true,
       visionData: true,
       canHandleConfuse: true,
+      canExportData: true,
+      canManageUsers: true,
     })
     expect(JSON.stringify(body)).not.toContain('passwordHash')
     const raw = res.headers['set-cookie']

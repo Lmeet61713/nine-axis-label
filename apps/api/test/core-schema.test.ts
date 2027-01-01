@@ -83,6 +83,31 @@ describe('五表最小核心模型', () => {
     ])
   })
 
+  it('所有业务表、列与状态枚举都有非空中文备注（2027-01-02 数据字典）', async () => {
+    const tables = await prisma.$queryRaw<Array<{ name: string }>>`
+      SELECT c.relname AS name FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+      LEFT JOIN pg_description d ON d.objoid = c.oid AND d.objsubid = 0
+      WHERE n.nspname = 'public' AND c.relkind = 'r' AND c.relname <> '_prisma_migrations'
+        AND coalesce(btrim(d.description), '') = ''
+    `
+    expect(tables).toEqual([])
+    const columns = await prisma.$queryRaw<Array<{ table_name: string; column_name: string }>>`
+      SELECT c.relname AS table_name, a.attname AS column_name
+      FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+      LEFT JOIN pg_description d ON d.objoid = c.oid AND d.objsubid = a.attnum
+      WHERE n.nspname = 'public' AND c.relkind = 'r' AND c.relname <> '_prisma_migrations'
+        AND a.attnum > 0 AND NOT a.attisdropped AND coalesce(btrim(d.description), '') = ''
+      ORDER BY 1, 2
+    `
+    expect(columns).toEqual([])
+    const enums = await prisma.$queryRaw<Array<{ name: string }>>`
+      SELECT t.typname AS name FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace
+      LEFT JOIN pg_description d ON d.objoid = t.oid AND d.classoid = 'pg_type'::regclass
+      WHERE n.nspname = 'public' AND t.typtype = 'e' AND coalesce(btrim(d.description), '') = ''
+    `
+    expect(enums).toEqual([])
+  })
+
   it('role 种子与权限矩阵正确（查看他人结果为一级权限且管理员默认开启，其余二级权限仅超管，vision_data 默认开启）', async () => {
     const roles = await prisma.role.findMany({ orderBy: { roleId: 'asc' } })
     expect(roles).toEqual([
@@ -96,6 +121,8 @@ describe('五表最小核心模型', () => {
         canImportSplit: false,
         visionData: true,
         canHandleConfuse: false,
+        canExportData: false,
+        canManageUsers: false,
       },
       {
         roleId: 2,
@@ -107,6 +134,8 @@ describe('五表最小核心模型', () => {
         canImportSplit: false,
         visionData: true,
         canHandleConfuse: true,
+        canExportData: false,
+        canManageUsers: false,
       },
       {
         roleId: 3,
@@ -118,6 +147,8 @@ describe('五表最小核心模型', () => {
         canImportSplit: true,
         visionData: true,
         canHandleConfuse: true,
+        canExportData: true,
+        canManageUsers: true,
       },
     ])
   })
@@ -353,7 +384,7 @@ describe('五表最小核心模型', () => {
 
       await prisma.$transaction(async (tx) => {
         await tx.annotationResult.create({
-          data: { dataId: data.txtId, annotatorId: user.userId, label: '趴' },
+          data: { dataId: data.txtId, annotatorId: user.userId },
         })
         await tx.salaryCounter.upsert({
           where: { userId: user.userId },
@@ -365,7 +396,7 @@ describe('五表最小核心模型', () => {
       await expect(
         prisma.$transaction(async (tx) => {
           await tx.annotationResult.create({
-            data: { dataId: data.txtId, annotatorId: user.userId, label: '坐' },
+            data: { dataId: data.txtId, annotatorId: user.userId },
           })
           await tx.salaryCounter.upsert({
             where: { userId: user.userId },
@@ -377,7 +408,8 @@ describe('五表最小核心模型', () => {
 
       const result = await prisma.annotationResult.findUnique({ where: { dataId: data.txtId } })
       const counter = await prisma.salaryCounter.findUnique({ where: { userId: user.userId } })
-      expect(result?.label).toBe('趴')
+      expect(result?.label).toBeNull()
+      expect(result?.annotatorId).toBe(user.userId)
       expect(counter?.annotatedCount).toBe(1)
     } finally {
       await cleanup({ dataId, userId })

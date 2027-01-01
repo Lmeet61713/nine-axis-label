@@ -219,6 +219,9 @@ describe('管理员抄送待办与终判', () => {
     const adminRow = await prisma.adminAnnotationResult.findUniqueOrThrow({ where: { adminResultId } })
     expect(adminRow).toMatchObject({ labelType: 0, sourceId: windowResolve.txtId, finalLabel, handledByUserId: userIds.admin })
     const after = await prisma.annotationResult.findUniqueOrThrow({ where: { dataId: windowResolve.txtId } })
+    // 抄送等待终判时 label 为 NULL；管理员终判后同步到 annotation_result.label，作为当前最终标签快照。
+    expect(before.label).toBeNull()
+    expect(after.label).toBe(finalLabel)
     expect(after.labeler1).toBe(before.labeler1)
     expect(after.labeler2).toBe(before.labeler2)
     expect(after.labeler3).toBe(before.labeler3)
@@ -237,6 +240,8 @@ describe('管理员抄送待办与终判', () => {
     const duplicate = await decide(cookies.admin!, { labelType: 0, sourceId: windowResolve.txtId, finalLabel: POSE_LABELS[0] })
     expect(duplicate.statusCode).toBe(409)
     expect(duplicate.json()).toMatchObject({ error: 'CASE_ALREADY_HANDLED' })
+    // 被拒绝的重复终判不能改写已生效的最终标签。
+    expect((await prisma.annotationResult.findUniqueOrThrow({ where: { dataId: windowResolve.txtId } })).label).toBe(finalLabel)
 
     const audit = await prisma.auditLog.findFirst({
       where: { entityType: 'admin_annotation_result', entityId: adminResultId, action: 'INSERT' },

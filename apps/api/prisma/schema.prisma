@@ -1,7 +1,7 @@
-// 模块：Prisma schema（五表最小核心模型 + 离线切片表）
-// 职责：定义 role / user / data_pose / annotation_result / salary_counter 五张核心表、离线切分结果表 data_video 与用户状态枚举。
-// 边界：data_video 只记录切片元数据；annotation_result 五人列 + user_id 追责；2027-01-02 新增五人抄送、管理员终判（admin_annotation_result）与共享审计（audit_log），不含音频表、返工、金额薪资等后续扩展表。
-// 关联：docs/数据模型对齐.md、docs/adr/ADR-0008-首期五表最小核心模型.md、docs/adr/ADR-0009-离线视频切分data_video表.md；旧 T03b-1 六表方案已作废。
+// 模块：Prisma schema（核心业务表 + 管理员终判 + 共享审计 + 视频窗口）
+// 职责：定义 role / user / data_pose / annotation_result / salary_counter 核心表、data_video 视频窗口表、admin_annotation_result 管理员终判表与 audit_log 共享审计表；每个表与字段的中文说明与数据库 COMMENT 同步。
+// 边界：data_video 只记录切片元数据；annotation_result 五人列 + user_id 追责 + 当前最终 label；2027-01-02 新增五人抄送、管理员终判与共享审计及预留权限；不含音频表、返工、金额薪资等后续扩展表。
+// 关联：docs/数据模型对齐.md、docs/adr/ADR-0008、ADR-0009、ADR-0022、ADR-0023、ADR-0026、ADR-0027、ADR-0028；旧 T03b-1 六表方案已作废。
 
 generator client {
   provider = "prisma-client"
@@ -12,38 +12,63 @@ datasource db {
   provider = "postgresql"
 }
 
+/// 账号状态枚举：active=可登录，disabled=停用
 enum UserStatus {
+  /// 可登录
   active
+  /// 停用
   disabled
 
   @@map("user_status")
 }
 
+/// 系统角色与权限位表（固定三角色种子；不单建权限表）
 model Role {
+  /// 角色 ID；种子固定 1=标注员、2=管理员、3=超级管理员
   roleId               Int     @id @map("role_id") @db.SmallInt
+  /// 角色编码；仅允许 annotator / admin / super_admin
   roleCode             String  @unique @map("role_code") @db.VarChar(20)
+  /// 角色中文名
   roleName             String  @map("role_name") @db.VarChar(32)
+  /// 一级权限：能否进入姿态标注页并提交自己的标签；三角色默认均为 true
   canLabel             Boolean @default(false) @map("can_label")
+  /// 二级固定权限：查看标注员进度统计；仅 super_admin 为 true
   canViewProgress      Boolean @default(false) @map("can_view_progress")
-  /// 一级可开关：普通管理员默认开启、标注员默认关闭、超级管理员固定开启（ADR-0025）。
+  /// 一级可开关权限：在姿态页查看其他槽位的标签与标注人显示名；admin 默认开、annotator 默认关、super_admin 固定开（ADR-0025）
   canViewOthersResults Boolean @default(false) @map("can_view_others_results")
+  /// 二级固定权限：上传 CSV 并执行切分计划；仅 super_admin 为 true
   canImportSplit       Boolean @default(false) @map("can_import_split")
+  /// 一级可开关权限：是否默认展开标注页“当前片段”元数据（前端展示门控，不用于数据脱敏）
   visionData           Boolean @default(true) @map("vision_data")
+  /// 一级可开关权限：查看并处理五票无多数抄送案件；admin/super_admin 默认开、annotator 默认关（ADR-0022）
   canHandleConfuse     Boolean @default(false) @map("can_handle_confuse")
+  /// 二级固定权限（预留）：数据导出；当前仅 super_admin 为 true，导出功能尚未实现
+  canExportData        Boolean @default(false) @map("can_export_data")
+  /// 二级固定权限（预留）：账号创建管理；当前仅 super_admin 为 true；账号接口按此权限校验，完整管理界面尚未实现
+  canManageUsers       Boolean @default(false) @map("can_manage_users")
 
   users User[]
 
   @@map("role")
 }
 
+/// 账号表（登录名、密码哈希、显示名、角色、状态；不存明文密码）
 model User {
+  /// 账号 UUID 主键；账号注销后不复用
   userId       String     @id @default(dbgenerated("gen_random_uuid()")) @map("user_id") @db.Uuid
+  /// 登录名；大小写不敏感唯一，不跨人复用
   username     String     @unique @map("username") @db.VarChar(64)
+  /// 密码哈希（scrypt，不可逆；不存明文，不写入审计或接口响应）
   passwordHash String     @map("password_hash") @db.VarChar(255)
+  /// 显示姓名/昵称
   displayName  String     @map("display_name") @db.VarChar(100)
+  /// 所属角色 FK → role.role_id（ON DELETE RESTRICT）
   roleId       Int        @map("role_id") @db.SmallInt
+  /// 账号状态：active=可登录，disabled=停用
   status       UserStatus @default(active)
+  /// 账号创建时间
   createdAt    DateTime   @default(now()) @map("created_at") @db.Timestamptz(6)
+  /// 账号最近更新时间
   updatedAt    DateTime   @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   role              Role               @relation(fields: [roleId], references: [roleId], onDelete: Restrict)
@@ -56,13 +81,21 @@ model User {
   @@map("user")
 }
 
+/// 姿态标注窗口的 CSV 文本窗口行（与 data_video 一窗一行）
 model DataPose {
+  /// 窗口文本 ID 主键（由切分计划与窗口序号形成）
   txtId       String   @id @map("txt_id") @db.VarChar(64)
+  /// 来源 CSV 文件名
   sourceTable String   @map("source_table") @db.VarChar(128)
+  /// 窗口起始时间（CSV 时间轴毫秒，UTC 绝对毫秒）
   startMs     BigInt   @map("start_ms")
+  /// 窗口结束时间（开区间右端，毫秒）
   endMs       BigInt   @map("end_ms")
+  /// 窗口片段兼容地址/展示用 URL；播放由 data_video 提供
   videoUrl    String   @map("video_url") @db.Text
+  /// 对应 data_video.video_id，唯一外键；一窗一行
   videoId     Int      @unique @map("video_id")
+  /// 窗口行创建时间
   createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
 
   annotationResult AnnotationResult?
@@ -71,33 +104,61 @@ model DataPose {
   @@map("data_pose")
 }
 
+/// 姿态窗口标注结果宽表（一窗一行；五票宽列、抄送标记与最终标签；管理员终判证据在独立表）
 model AnnotationResult {
+  /// 标注结果行 UUID 主键
   resultId    String   @id @default(dbgenerated("gen_random_uuid()")) @map("result_id") @db.Uuid
+  /// 窗口 ID，唯一外键 → data_pose.txt_id；一窗一行
   dataId      String   @unique @map("data_id") @db.VarChar(64)
+  /// 旧单值标注人列（兼容/注销清理用；宽表新行不写）
   annotatorId String?  @map("annotator_id") @db.Uuid
+  /// 当前最终标签（下游导出基字段）：满五票多数≥3写多数标签，管理员终判后写最终标签；未定稿/待终判为 NULL；不是第六票，不替代五票原始列
   label       String?  @db.VarChar(100)
+  /// 结果行创建/旧标注时间（兼容列，不用于首次完成统计）
   annotatedAt DateTime @default(now()) @map("annotated_at") @db.Timestamptz(6)
+  /// 五票原始标签之一（槽位1）；不同账号各占一列，满五票后冻结
   labeler1    String?  @map("labeler_1") @db.VarChar(100)
+  /// 五票原始标签之一（槽位2）；不同账号各占一列，满五票后冻结
   labeler2    String?  @map("labeler_2") @db.VarChar(100)
+  /// 五票原始标签之一（槽位3）；不同账号各占一列，满五票后冻结
   labeler3    String?  @map("labeler_3") @db.VarChar(100)
+  /// 五票原始标签之一（槽位4）；不同账号各占一列，满五票后冻结
   labeler4    String?  @map("labeler_4") @db.VarChar(100)
+  /// 五票原始标签之一（槽位5）；不同账号各占一列，满五票后冻结
   labeler5    String?  @map("labeler_5") @db.VarChar(100)
+  /// 槽位1首次完成时间（不可变；月度活动统计口径）
   labeler1At  DateTime? @map("labeler_1_at") @db.Timestamptz(6)
+  /// 槽位2首次完成时间（不可变；月度活动统计口径）
   labeler2At  DateTime? @map("labeler_2_at") @db.Timestamptz(6)
+  /// 槽位3首次完成时间（不可变；月度活动统计口径）
   labeler3At  DateTime? @map("labeler_3_at") @db.Timestamptz(6)
+  /// 槽位4首次完成时间（不可变；月度活动统计口径）
   labeler4At  DateTime? @map("labeler_4_at") @db.Timestamptz(6)
+  /// 槽位5首次完成时间（不可变；月度活动统计口径）
   labeler5At  DateTime? @map("labeler_5_at") @db.Timestamptz(6)
+  /// 槽位1不可变标注人 user_id（FK→user；追责/计件归属）
   labeler1UserId String? @map("labeler_1_user_id") @db.Uuid
+  /// 槽位2不可变标注人 user_id（FK→user；追责/计件归属）
   labeler2UserId String? @map("labeler_2_user_id") @db.Uuid
+  /// 槽位3不可变标注人 user_id（FK→user；追责/计件归属）
   labeler3UserId String? @map("labeler_3_user_id") @db.Uuid
+  /// 槽位4不可变标注人 user_id（FK→user；追责/计件归属）
   labeler4UserId String? @map("labeler_4_user_id") @db.Uuid
+  /// 槽位5不可变标注人 user_id（FK→user；追责/计件归属）
   labeler5UserId String? @map("labeler_5_user_id") @db.Uuid
+  /// 满五票且最高众数≤2 的抄送标记；管理员处理后仍为 true，已处理由终判行是否存在推导
   isConfuse       Boolean @default(false) @map("is_confuse")
+  /// 触发抄送的时间；与 is_confuse 同空同有
   confuseAt       DateTime? @map("confuse_at") @db.Timestamptz(6)
+  /// 槽位1最近改标签时间（乐观 token expectedUpdatedAt，不用于月度统计）
   labeler1UpdatedAt DateTime? @map("labeler_1_updated_at") @db.Timestamptz(6)
+  /// 槽位2最近改标签时间（乐观 token expectedUpdatedAt，不用于月度统计）
   labeler2UpdatedAt DateTime? @map("labeler_2_updated_at") @db.Timestamptz(6)
+  /// 槽位3最近改标签时间（乐观 token expectedUpdatedAt，不用于月度统计）
   labeler3UpdatedAt DateTime? @map("labeler_3_updated_at") @db.Timestamptz(6)
+  /// 槽位4最近改标签时间（乐观 token expectedUpdatedAt，不用于月度统计）
   labeler4UpdatedAt DateTime? @map("labeler_4_updated_at") @db.Timestamptz(6)
+  /// 槽位5最近改标签时间（乐观 token expectedUpdatedAt，不用于月度统计）
   labeler5UpdatedAt DateTime? @map("labeler_5_updated_at") @db.Timestamptz(6)
 
   data      DataPose @relation(fields: [dataId], references: [txtId], onDelete: Restrict)
@@ -105,6 +166,7 @@ model AnnotationResult {
 
   @@index([annotatorId])
   @@index([annotatedAt])
+  @@index([label])
   @@index([labeler1UserId])
   @@index([labeler2UserId])
   @@index([labeler3UserId])
@@ -113,12 +175,19 @@ model AnnotationResult {
   @@map("annotation_result")
 }
 
+/// 普通管理员终判独立表（label_type=0 姿态、1 音频预留；不改五票、不计件、不是第六票）
 model AdminAnnotationResult {
+  /// 管理员终判行 UUID 主键
   adminResultId  String   @id @default(dbgenerated("gen_random_uuid()")) @map("admin_result_id") @db.Uuid
+  /// 来源类型：0=姿态窗口，1=音频区间（预留，当前接口不接受）
   labelType      Int      @default(0) @map("label_type") @db.SmallInt
+  /// 来源实体 ID：label_type=0 时为 annotation_result.data_id；1 预留音频 ID
   sourceId       String   @map("source_id") @db.Text
+  /// 管理员终判最终标签；不改写五票，管理员不是第六票
   finalLabel     String   @map("final_label") @db.VarChar(100)
+  /// 处理管理员 user_id（FK→user；保留追责）
   handledByUserId String  @map("handled_by_user_id") @db.Uuid
+  /// 终判提交时间
   handledAt      DateTime @default(now()) @map("handled_at") @db.Timestamptz(6)
 
   handledBy User @relation(fields: [handledByUserId], references: [userId], onDelete: Restrict)
@@ -129,26 +198,41 @@ model AdminAnnotationResult {
   @@map("admin_annotation_result")
 }
 
-/// 共享只增审计（数据库触发器写；应用不提供改删）
+/// 共享只增审计表（标注结果/管理员终判/角色权限触发器 + 登录/账号/切分等应用事件；不按模块分表）
 model AuditLog {
+  /// 审计记录 BIGSERIAL 主键
   auditId     BigInt   @id @default(autoincrement()) @map("audit_id")
+  /// 实体类型（annotation_result/admin_annotation_result/role/auth/user/split_plan 等）
   entityType  String   @map("entity_type") @db.VarChar(64)
+  /// 实体业务键（标注 data_id、终判 source_id、role_code、用户名、user_id、planId 等）
   entityId    String   @map("entity_id") @db.Text
+  /// 动作码（触发器 INSERT/UPDATE/DELETE；应用 LOGIN_OK/LOGIN_FAILED/PASSWORD_CHANGE/CREATE/CONFIRM/CANCEL 等，≤16 字符）
   action      String   @db.VarChar(16)
+  /// 变更前快照 JSON；应用事件只存白名单字段；无变更前快照时不写
   oldRow      Json?    @map("old_row") @db.JsonB
+  /// 变更后快照 JSON；应用事件只存白名单字段（不含密码、哈希、Cookie、密钥）
   newRow      Json?    @map("new_row") @db.JsonB
+  /// 应用操作者 user_id；直接 SQL 改库时为空；不建 FK 以保留已删账号历史
   actorUserId String?  @map("actor_user_id") @db.Uuid
+  /// 执行该变更的数据库用户（current_user）
   dbUser      String   @default(dbgenerated("current_user::text")) @map("db_user") @db.Text
+  /// 审计记录时间（clock_timestamp）
   changedAt   DateTime @default(dbgenerated("clock_timestamp()")) @map("changed_at") @db.Timestamptz(6)
 
   @@index([entityType, entityId, changedAt])
   @@index([changedAt])
+  @@index([actorUserId, changedAt])
+  @@index([action, changedAt])
   @@map("audit_log")
 }
 
+/// 用户计件计数器（纯累计条数，不含金额、周期或良率）
 model SalaryCounter {
+  /// 用户 ID 主键（FK→user）
   userId         String   @id @map("user_id") @db.Uuid
+  /// 累计计件条数：首次占空槽 +1；改标签、管理员终判不重复计数
   annotatedCount Int      @default(0) @map("annotated_count")
+  /// 最近更新时间
   updatedAt      DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   user User @relation(fields: [userId], references: [userId], onDelete: Restrict)
@@ -156,15 +240,25 @@ model SalaryCounter {
   @@map("salary_counter")
 }
 
+/// 视频窗口/切片元数据表（物化窗口有实体 clip 文件，逻辑窗口/历史数据可为未物化）
 model DataVideo {
+  /// 视频窗口自增主键
   videoId        Int     @id @default(autoincrement()) @map("video_id")
+  /// 来源视频/视频片段名称
   rawVideo       String  @map("raw_video") @db.VarChar(255)
+  /// 窗口在源视频内的起始秒
   startSeconds   Float   @map("start_seconds") @db.DoublePrecision
+  /// 窗口在源视频内的结束秒
   endSeconds     Float   @map("end_seconds") @db.DoublePrecision
+  /// 切片或源文件路径（开发期可能为绝对路径，后续受管媒体根）
   filePath       String  @map("file_path") @db.Text
+  /// 播放/引用兼容 URL（当前媒体接口以 data_video 为准）
   url            String  @db.Text
+  /// 宠物体型：small=小型、large=大型；窗口分组因素
   petSize        String  @map("pet_size") @db.VarChar(8)
+  /// 切分窗长（秒，1–10 秒）
   segmentSeconds Int     @map("segment_seconds")
+  /// true=存在实体切片 clips 文件；false=逻辑窗口或未物化数据
   materialized   Boolean @default(true) @map("materialized")
 
   dataPoses DataPose[]

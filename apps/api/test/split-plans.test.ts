@@ -34,6 +34,7 @@ let videoDirLarge = ''
 let videoDirLong = ''
 let videoDirMixed = ''
 let superadminCookie = ''
+let superadminId = ''
 let adminCookie = ''
 let annotatorCookie = ''
 
@@ -219,6 +220,7 @@ beforeAll(async () => {
   app = buildApp()
   await app.ready()
   await seedDevAccounts()
+  superadminId = (await prisma.user.findUniqueOrThrow({ where: { username: 'superadmin' } })).userId
   superadminCookie = await login('superadmin', '123456')
   adminCookie = await login('admin', '123456')
   annotatorCookie = await login('annotator', '123456')
@@ -280,6 +282,13 @@ describe('CSV 切分计划 HTTP 全流程', () => {
     expect(windows.items).toHaveLength(15)
     expect(windows.items[0]).toMatchObject({ winId: 0, rowStart: 0, rowEnd: 119, nRows: 120, quality: 'ok' })
     expect(windows.items[14]).toMatchObject({ winId: 14, rowStart: 1680, rowEnd: 1799, nRows: 120 })
+    // 计划创建成功后写入共享审计：创建人和计划摘要可追溯，审计不参与文件型计划的事务。
+    const createAudit = await prisma.auditLog.findFirst({
+      where: { entityType: 'split_plan', entityId: planId, action: 'CREATE' },
+    })
+    expect(createAudit?.actorUserId).toBe(superadminId)
+    // 审计记录的是 createSplitPlan 返回的初始状态（scanning）；扫描完成后由计划接口展示 pending_review。
+    expect(createAudit?.newRow).toMatchObject({ planId, status: 'scanning', windowSeconds: 2, group: 'qiqi_small' })
 
     const confirm = await app.inject({
       method: 'POST',
@@ -292,6 +301,11 @@ describe('CSV 切分计划 HTTP 全流程', () => {
     expect(completed.planId).toBe(planId)
     expect(completed.result).toMatchObject({ txtCount: 15, dataPoseCount: 15, dataVideoCount: 15 })
     expect(completed.error).toBeNull()
+    const confirmAudit = await prisma.auditLog.findFirst({
+      where: { entityType: 'split_plan', entityId: planId, action: 'CONFIRM' },
+    })
+    expect(confirmAudit?.actorUserId).toBe(superadminId)
+    expect(confirmAudit?.newRow).toMatchObject({ planId, status: 'executing', acknowledgedWarnings: true })
 
     expect((await readdir(outputDir)).sort()).toEqual(['collections.txt', 'qiqi_small'])
     const labelsDir = join(outputDir, 'qiqi_small', 'labels_txt')
@@ -512,11 +526,16 @@ describe('CSV 切分计划 HTTP 全流程', () => {
     expect(pending.plan?.videos).toHaveLength(1)
     expect(pending.plan?.videos[0]?.name).toBe(VIDEO_NAME)
     expect(pending.plan?.warnings.some((warning) => warning.includes('已自动排除 1 个'))).toBe(true)
-    await app.inject({
+    const cancelled = await app.inject({
       method: 'POST',
       url: `/api/split-plans/${pending.planId}/cancel`,
       headers: { cookie: superadminCookie },
     })
+    expect(cancelled.statusCode).toBe(200)
+    const cancelAudit = await prisma.auditLog.findFirst({
+      where: { entityType: 'split_plan', entityId: pending.planId, action: 'CANCEL' },
+    })
+    expect(cancelAudit?.actorUserId).toBe(superadminId)
   }, 30_000)
 
   it('窗长可选 3 秒：槽位与最少行数按比例换算', async () => {

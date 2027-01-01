@@ -1,6 +1,6 @@
 /**
  * 模块：姿态窗口标注写入路由（五人众数抄送 + 行锁并发保护 · 2027-01-02）
- * 职责：PUT /api/pose/clips/:videoId/annotation 校验 canLabel 后：事务内以 INSERT ON CONFLICT 取得结果行并 SELECT FOR UPDATE 串行化；按 user_id 找本人槽，首次占最小空槽或期望空闲槽（首次占列 salary_counter +1），已有槽改标签须带 expectedUpdatedAt 旧值校验；满 5 票冻结；第 5 票在同一事务计算最高众数，≤2 写 is_confuse/confuse_at 抄送，≥3 由读取状态按多数定稿。
+ * 职责：PUT /api/pose/clips/:videoId/annotation 校验 canLabel 后：事务内以 INSERT ON CONFLICT 取得结果行并 SELECT FOR UPDATE 串行化；按 user_id 找本人槽，首次占最小空槽或期望空闲槽（首次占列 salary_counter +1），已有槽改标签须带 expectedUpdatedAt 旧值校验；满 5 票冻结；第 5 票在同一事务计算最高众数，≤2 写 is_confuse/confuse_at 抄送并保持 label=NULL，≥3 写 label=多数标签（最终标签）、读取时按多数定稿。
  * 边界：一人一窗最多一列，不覆盖他人列、不写第六列；管理员终判不在本路由写；不改 data_pose/data_video、不写 labels_txt；首次完成时间 labeler_N_at 不再随改标签变化，labeler_N_updated_at 仅作最近修改/CAS token。
  * 关联：auth/annotationState.ts、auth/labelerSlot.ts、db/audit.ts、routes/pose-clips.ts、routes/admin-annotations.ts、routes/auth.ts；ADR-0019、ADR-0022。
  */
@@ -163,7 +163,15 @@ export async function poseAnnotationRoutes(app: FastifyInstance): Promise<void> 
             targetSlot = freeSlots[0]!
           }
           const labelsAfterVote = [...labeledSlots(row).map((item) => item.label), label]
-          const triggersConfusion = filled + 1 === 5 && majorityLabel(labelsAfterVote) === null
+          const fifth = filled + 1 === 5
+          const majority = fifth ? majorityLabel(labelsAfterVote) : null
+          const triggersConfusion = fifth && majority === null
+          // label 是给下游导出用的当前最终标签快照：满五票多数≥3 直接落多数标签；≤2 等待管理员终判时保持 NULL。
+          const finalFields: { isConfuse?: boolean; confuseAt?: Date; label?: string | null } = fifth
+            ? triggersConfusion
+              ? { isConfuse: true, confuseAt: now, label: null }
+              : { label: majority }
+            : {}
           const updated = await tx.annotationResult.update({
             where: { dataId: pose.txtId },
             data: {
@@ -171,7 +179,7 @@ export async function poseAnnotationRoutes(app: FastifyInstance): Promise<void> 
               ...slotAtData(targetSlot, now),
               ...slotUpdatedAtData(targetSlot, now),
               ...slotUserData(targetSlot, viewer.userId),
-              ...(triggersConfusion ? { isConfuse: true, confuseAt: now } : {}),
+              ...finalFields,
             },
           })
           await tx.salaryCounter.upsert({

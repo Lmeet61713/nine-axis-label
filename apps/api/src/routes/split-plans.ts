@@ -1,7 +1,7 @@
 /**
  * 模块：CSV 切分计划路由（CSV 切分计划 · 2026-12-28）
- * 职责：超管 multipart 上传 CSV、读取当前/指定计划与窗口分页、确认执行与取消；所有接口要求 can_import_split。
- * 边界：上传临时文件在锁外；最终建计划/登记扫描由 planRunner.createSplitPlan 在生命周期互斥内完成；不直接写用户输出目录、不写数据库。
+ * 职责：超管 multipart 上传 CSV、读取当前/指定计划与窗口分页、确认执行与取消；所有接口要求 can_import_split；计划创建/确认/取消成功后写共享审计（CREATE/CONFIRM/CANCEL）。
+ * 边界：上传临时文件在锁外；最终建计划/登记扫描由 planRunner.createSplitPlan 在生命周期互斥内完成；不直接写用户输出目录、不写业务表；审计在计划状态转换成功后单独写，失败只记服务端日志，不回滚文件型计划。
  * 关联：split/planStore.ts、split/planRunner.ts、split/types.ts、web AppDataImportView.vue。
  */
 import { createWriteStream } from 'node:fs'
@@ -10,7 +10,10 @@ import { tmpdir } from 'node:os'
 import { basename, isAbsolute, join, resolve } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import type { FastifyInstance, FastifyReply } from 'fastify'
+import type { Prisma } from '../generated/prisma/client.ts'
 import { requirePermission } from '../auth/require-user.ts'
+import { writeAuditEvent } from '../db/audit.ts'
+import { prisma } from '../db/prisma.ts'
 import { parseSourceFilename } from '../split/groups.ts'
 import {
   isValidPlanId,
@@ -92,6 +95,23 @@ function requireAbsoluteDir(value: string | undefined, label: string): string {
   return resolve(path)
 }
 
+async function auditSplitPlanAction(
+  request: { log: { error: (meta: Record<string, unknown>, message: string) => void } },
+  actorUserId: string,
+  planId: string,
+  action: 'CREATE' | 'CONFIRM' | 'CANCEL',
+  newRow: Prisma.InputJsonValue,
+): Promise<void> {
+  try {
+    await prisma.$transaction(async (tx) => {
+      await writeAuditEvent(tx, { entityType: 'split_plan', entityId: planId, action, newRow, actorUserId })
+    })
+  } catch (error) {
+    // 计划状态在文件/运行器中，审计失败无法回滚业务；记录服务端错误供排障，不把含内部路径的错误返回前端。
+    request.log.error({ err: error, planId, action }, 'split plan audit write failed')
+  }
+}
+
 function parseWindowSeconds(value: string | undefined): number {
   const raw = (value ?? '').trim()
   if (raw === '') return WINDOW_SECONDS
@@ -169,6 +189,12 @@ export async function splitPlanRoutes(app: FastifyInstance): Promise<void> {
         ignoreMismatchedVideos: (fields.ignoreMismatchedVideos ?? '').trim() === 'true',
         createdBy: viewer.username,
       })
+      await auditSplitPlanAction(request, viewer.userId, created.planId, 'CREATE', {
+        planId: created.planId,
+        status: created.status,
+        windowSeconds,
+        group: group.name,
+      })
       return reply.code(202).send({ planId: created.planId, status: created.status satisfies PlanStatus })
     } catch (error) {
       return sendRouteError(reply, error)
@@ -224,6 +250,11 @@ export async function splitPlanRoutes(app: FastifyInstance): Promise<void> {
         throw new UploadValidationError('MISSING_PLAN_HASH', '缺少计划哈希')
       }
       await requestExecution(id, body.planHash, body.acknowledgedWarnings === true)
+      await auditSplitPlanAction(request, viewer.userId, id, 'CONFIRM', {
+        planId: id,
+        status: 'executing',
+        acknowledgedWarnings: body.acknowledgedWarnings === true,
+      })
       return reply.code(202).send({ planId: id, status: 'executing' satisfies PlanStatus })
     } catch (error) {
       return sendRouteError(reply, error)
@@ -237,6 +268,7 @@ export async function splitPlanRoutes(app: FastifyInstance): Promise<void> {
       const { planId } = request.params as { planId?: string }
       const id = ensurePlanId(planId ?? '')
       await cancelPlan(id)
+      await auditSplitPlanAction(request, viewer.userId, id, 'CANCEL', { planId: id })
       return { planId: id, cancelled: true }
     } catch (error) {
       return sendRouteError(reply, error)

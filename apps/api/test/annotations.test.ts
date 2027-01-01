@@ -327,6 +327,8 @@ describe('PUT /api/pose/clips/:videoId/annotation 动态空列写入', () => {
     expect(result.labeler5UserId).toBe(userIds.labeler_4)
     expect(result.isConfuse).toBe(true)
     expect(result.confuseAt).toBeTruthy()
+    // 满五票最高众数只有 2：进入管理员抄送，导出用 label 保持 NULL，直到管理员终判。
+    expect(result.label).toBeNull()
 
     const full = await put(cookies.labeler_5, windowAnnotated, POSE_LABELS[0])
     expect(full.statusCode).toBe(409)
@@ -473,6 +475,8 @@ describe('PUT /api/pose/clips/:videoId/annotation 动态空列写入', () => {
     const row = await prisma.annotationResult.findUniqueOrThrow({ where: { dataId: createdTxtIds[4]! } })
     expect(row.isConfuse).toBe(false)
     expect(row.confuseAt).toBeNull()
+    // 满五票最高众数 3：同一事务把多数标签写入 annotation_result.label，供后续导出直接使用。
+    expect(row.label).toBe(POSE_LABELS[0])
     expect(await prisma.adminAnnotationResult.count({ where: { labelType: 0, sourceId: createdTxtIds[4]! } })).toBe(0)
     const body = await listGroup(cookies.labeler_5)
     const item = body.items.find((entry) => entry.videoId === windowMajority)
