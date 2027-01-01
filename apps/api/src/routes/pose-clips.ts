@@ -1,12 +1,21 @@
 /**
- * 模块：姿态标注实验切片预览路由（姿态标注预览 · 2026-12-27）
- * 职责：GET /api/pose/clips 按 data_video 的 (segmentSeconds, petSize) 分组返回窗口与播放地址，并附带姿态标签清单与每段标注状态（本人可见；canViewOthersResults 才可看他人标签与姓名）；GET /api/pose/clips/:videoId/video 提供带 Range 的视频流；GET /api/pose/clips/:videoId/poster 返回实体切片首帧 JPG（posters/win_XXXXXX.jpg）；逻辑窗口先抽成独立 2 秒小片再下发；输出 pose trace 结构化日志。
- * 边界：只读 data_video / data_pose / annotation_result；逻辑窗口由 media/poseSegment.ts 用 ffmpeg 抽片，严禁把源视频整段返回前端；poster 只读磁盘上已生成的首帧图、不现场生成；不写标注结果（写入见 routes/pose-annotations.ts），不改 schema；标注状态只读投影，不泄露标注人姓名给无权限角色。
- * 关联：media/poseGroups.ts、media/byteRange.ts、media/posePoster.ts、routes/pose-annotations.ts、split/txt.ts（POSE_LABELS）、web AppPoseView.vue；ADR-0014。
+ * 模块：姿态标注实验切片预览路由（姿态标注预览 · 2026-12-27；多标注员结果列 2027-01-01）
+ * 职责：GET /api/pose/clips 按 data_video 的 (segmentSeconds, petSize) 分组返回窗口与播放地址，并附带姿态标签清单、当前账号本人结果（labeler_N / slotNo / updatedAt）、nextSlot、filledSlots、五人窗口状态与多数/管理员终判标签，以及受 canViewOthersResults 限制的 otherAnnotations；GET 媒体流与首帧海报接口保持不变。
+ * 边界：只读 data_video / data_pose / annotation_result / admin_annotation_result；逻辑窗口由 media/poseSegment.ts 用 ffmpeg 抽片，严禁把源视频整段返回前端；poster 只读磁盘已生成首帧；不写标注结果；只向普通用户投影最终标签与本人票，不泄露其他四票/账号名。
+ * 关联：media/poseGroups.ts、media/byteRange.ts、media/posePoster.ts、routes/pose-annotations.ts、auth/labelerSlot.ts、split/txt.ts（POSE_LABELS）、web AppPoseView.vue；ADR-0014、ADR-0017。
  */
 import { createReadStream } from 'node:fs'
 import { stat } from 'node:fs/promises'
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
+import {
+  slotAtOf,
+  slotDisplayName,
+  slotLabelOf,
+  slotUpdatedAtOf,
+  slotUserIdOf,
+  type LabelerSlot,
+} from '../auth/labelerSlot.ts'
+import { deriveAnnotationState } from '../auth/annotationState.ts'
 import { requireSessionUser } from '../auth/require-user.ts'
 import { prisma } from '../db/prisma.ts'
 import { parseByteRange } from '../media/byteRange.ts'
@@ -119,16 +128,36 @@ export async function poseClipRoutes(app: FastifyInstance): Promise<void> {
         petSize: true,
         materialized: true,
         filePath: true,
-        // 一人一结果：一个窗口最多一条结果行，取 1 条即可。
+        // 一窗一行宽表：一行内 labeler_1..5 分别对应 5 个标注账号列。
         dataPoses: {
           take: 1,
           select: {
+            txtId: true,
             annotationResult: {
               select: {
-                label: true,
-                annotatorId: true,
+                labeler1: true,
+                labeler2: true,
+                labeler3: true,
+                labeler4: true,
+                labeler5: true,
+                labeler1At: true,
+                labeler2At: true,
+                labeler3At: true,
+                labeler4At: true,
+                labeler5At: true,
+                labeler1UserId: true,
+                labeler2UserId: true,
+                labeler3UserId: true,
+                labeler4UserId: true,
+                labeler5UserId: true,
+                labeler1UpdatedAt: true,
+                labeler2UpdatedAt: true,
+                labeler3UpdatedAt: true,
+                labeler4UpdatedAt: true,
+                labeler5UpdatedAt: true,
+                isConfuse: true,
+                confuseAt: true,
                 annotatedAt: true,
-                annotator: { select: { displayName: true } },
               },
             },
           },
@@ -147,12 +176,93 @@ export async function poseClipRoutes(app: FastifyInstance): Promise<void> {
         return { clipVersion, posterVersion }
       }),
     )
+    // 拥有 canViewOthersResults 的账号查看他人结果时，按 user_id 批量查真实账号名用于展示（与槽位号解耦）。
+    const annotatedUserIds = new Set<string>()
+    if (viewer.role.canViewOthersResults) {
+      for (const row of rows) {
+        const result = row.dataPoses[0]?.annotationResult
+        if (!result) continue
+        for (const slot of [1, 2, 3, 4, 5] as LabelerSlot[]) {
+          const userId = slotUserIdOf(result, slot)
+          if (userId !== null) annotatedUserIds.add(userId)
+        }
+      }
+    }
+    const annotatorUsers =
+      annotatedUserIds.size > 0
+        ? await prisma.user.findMany({
+            where: { userId: { in: [...annotatedUserIds] } },
+            select: { userId: true, username: true, displayName: true },
+          })
+        : []
+    const annotatorNameById = new Map(
+      annotatorUsers.map((item) => [item.userId, item.displayName || item.username]),
+    )
+    // 终判标签来自独立管理员表，不参与五票；普通列表只展示确定的最终标签。
+    const sourceIds = rows
+      .map((row) => row.dataPoses[0]?.txtId)
+      .filter((value): value is string => typeof value === 'string')
+    const adminResults =
+      sourceIds.length > 0
+        ? await prisma.adminAnnotationResult.findMany({
+            where: { labelType: 0, sourceId: { in: sourceIds } },
+            select: { sourceId: true, finalLabel: true, handledAt: true },
+          })
+        : []
+    const adminBySource = new Map(adminResults.map((item) => [item.sourceId, item]))
     const items = rows.map((row, index) => {
       const version = versions[index] ?? { clipVersion: '0', posterVersion: '' }
       const result = row.dataPoses[0]?.annotationResult ?? null
-      const mine = result !== null && result.annotatorId === viewer.userId
-      // 无 canViewOthersResults 时只能看到“已标注”，看不到标签内容与标注人姓名。
-      const visible = result !== null && (mine || viewer.role.canViewOthersResults)
+      const sourceId = row.dataPoses[0]?.txtId ?? null
+      const adminResult = sourceId !== null ? (adminBySource.get(sourceId) ?? null) : null
+      // 以不可变 user_id 判断“我的列”，不依赖用户名；labeler_N_at 与 labeler_N_user_id 由 CHECK 保证同空同有。
+      const ownSlot =
+        result !== null
+          ? (([1, 2, 3, 4, 5] as LabelerSlot[]).find((slot) => slotUserIdOf(result, slot) === viewer.userId) ?? null)
+          : null
+      const ownLabel = ownSlot !== null ? slotLabelOf(result, ownSlot) : null
+      const ownAt = ownSlot !== null ? slotAtOf(result, ownSlot) : null
+      const ownUpdatedAt = ownSlot !== null ? slotUpdatedAtOf(result, ownSlot) : null
+      const filledSlots = result
+        ? ([1, 2, 3, 4, 5] as LabelerSlot[]).filter((slot) => slotLabelOf(result, slot) !== null).length
+        : 0
+      // 统一标注员身份：任何 can_label 账号未写过该窗口时，取该窗口最小的空列（1→5）；满 5 列返回 null。
+      const nextSlot =
+        ownSlot === null && viewer.role.canLabel
+          ? (([1, 2, 3, 4, 5] as LabelerSlot[]).find((slot) => slotLabelOf(result, slot) === null) ?? null)
+          : null
+      const resolution = deriveAnnotationState(result, adminResult?.finalLabel ?? null)
+      const annotation =
+        ownSlot !== null && ownLabel !== null
+          ? {
+              label: ownLabel,
+              annotatedAt: (ownAt ?? result?.annotatedAt ?? new Date()).toISOString(),
+              updatedAt: (ownUpdatedAt ?? ownAt ?? result?.annotatedAt ?? new Date()).toISOString(),
+              mine: true,
+              slotNo: ownSlot,
+              annotatorDisplayName: null,
+            }
+          : null
+      // 仅 canViewOthersResults 可看其他标注列的标签与账号名（管理员默认开、标注员默认关、超管固定开）；其余账号仅看占用数。
+      const otherAnnotations =
+        result && viewer.role.canViewOthersResults
+          ? ([1, 2, 3, 4, 5] as LabelerSlot[]).flatMap((slotNo) => {
+              if (slotNo === ownSlot) return []
+              const label = slotLabelOf(result, slotNo)
+              if (label === null) return []
+              const at = slotAtOf(result, slotNo)
+              const ownerId = slotUserIdOf(result, slotNo)
+              return [
+                {
+                  slotNo,
+                  label,
+                  annotatedAt: (at ?? result.annotatedAt).toISOString(),
+                  annotatorDisplayName:
+                    (ownerId !== null ? annotatorNameById.get(ownerId) : undefined) ?? slotDisplayName(slotNo),
+                },
+              ]
+            })
+          : []
       return {
         videoId: row.videoId,
         rawVideo: row.rawVideo,
@@ -165,14 +275,15 @@ export async function poseClipRoutes(app: FastifyInstance): Promise<void> {
         offsetSeconds: row.materialized ? 0 : row.startSeconds,
         playUrl: `/api/pose/clips/${row.videoId}/video?v=${version.clipVersion}`,
         posterUrl: version.posterVersion ? `/api/pose/clips/${row.videoId}/poster?v=${version.posterVersion}` : '',
-        annotation: result
-          ? {
-              label: visible ? result.label : null,
-              annotatedAt: result.annotatedAt.toISOString(),
-              mine,
-              annotatorDisplayName: visible && !mine ? result.annotator.displayName : null,
-            }
-          : null,
+        annotation,
+        nextSlot,
+        filledSlots,
+        isConfuse: result?.isConfuse ?? false,
+        confuseAt: result?.confuseAt?.toISOString() ?? null,
+        voteState: resolution.voteState,
+        finalLabel: resolution.finalLabel,
+        finalizedBy: resolution.finalizedBy,
+        otherAnnotations,
       }
     })
     tracePose(request, {
@@ -183,7 +294,7 @@ export async function poseClipRoutes(app: FastifyInstance): Promise<void> {
       groupsCount: groups.length,
       itemsCount: items.length,
       labelsCount: POSE_LABELS.length,
-      annotatedCount: items.filter((item) => item.annotation !== null).length,
+      annotatedCount: items.filter((item) => item.filledSlots > 0).length,
       groupsDbMs,
       itemsDbMs,
       serverCache: 'none',

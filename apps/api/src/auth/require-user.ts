@@ -2,14 +2,20 @@
  * 模块：会话用户与权限守卫（个人主页/离线视频导入复用 · 2026-12-23）
  * 职责：从签名 Cookie 恢复 active 用户并读取 role；提供 requireSessionUser / requirePermission，统一 401/403 响应。
  * 边界：只做接口层认证与权限位判断；不替代数据库约束，不修改用户状态，不写业务数据。
- * 关联：auth/session.ts、routes/auth.ts、routes/video-imports.ts；role 四项权限位。
+ * 关联：auth/session.ts、routes/auth.ts、routes/video-imports.ts、routes/admin-annotations.ts；role 权限位（含 2027-01-02 新增 canHandleConfuse）。
  */
 import type { FastifyReply, FastifyRequest } from 'fastify'
 import { loadEnv } from '../config/env.ts'
 import { prisma } from '../db/prisma.ts'
 import { readSessionCookie, verifySessionToken } from './session.ts'
 
-export type PermissionKey = 'canLabel' | 'canViewProgress' | 'canViewOthersResults' | 'canImportSplit' | 'visionData'
+export type PermissionKey =
+  | 'canLabel'
+  | 'canViewProgress'
+  | 'canViewOthersResults'
+  | 'canImportSplit'
+  | 'visionData'
+  | 'canHandleConfuse'
 
 /** 读取会话 Cookie 对应的 active 用户（含 role）；无效/过期/禁用返回 null。 */
 export async function findSessionUser(request: FastifyRequest) {

@@ -1,7 +1,7 @@
 /**
  * 模块：内部首页栏目配置（T05 内部首页与三栏目）
  * 职责：集中维护 了解项目 / 姿态标注 / 音频标注 的标题、说明、路由、宠物插画变体与开放状态，供顶栏与首页卡片共用。
- * 边界：只描述前端栏目与展示状态；姿态标注当前为实验切片视频预览入口（不代表正式标注已实现），音频标注仍为占位入口。
+ * 边界：只描述前端栏目与展示状态；姿态标注已接入五人标注（无多数时由管理员在抄送处理页终判），音频标注仍为占位入口；AI 问答浮窗与抄送处理入口由 AppShell 另行挂载。
  * 关联：components/AppShell.vue、views/AppHomeView.vue、views/AppAnnotationView.vue、router/index.ts。
  */
 
@@ -29,7 +29,7 @@ export const APP_SECTIONS: readonly AppSection[] = [
   {
     id: 'pose',
     title: '姿态标注',
-    description: '查看实验切片视频预览，按切分方案逐段播放。',
+    description: '逐段查看姿态窗口，五人独立标注；无多数时由管理员在抄送处理页终判。',
     to: '/app/pose',
     mascot: 'dog',
     upcoming: false,

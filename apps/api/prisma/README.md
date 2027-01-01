@@ -1,64 +1,61 @@
 # prisma
-> 状态：**五表最小核心模型（2026-12-22）+ `data_video`（2026-12-23）已落地；2026-12-28 `data` 更名 `data_pose`，新增 `data_pose.video_id` 与 `data_video.materialized`；2027-01-01 新增 `role.vision_data` 并收敛二级权限为仅超管**；4 个 migration；旧 6 表方案已作废
+
+> 当前状态（2027-01-02）：**9 个 migration 已应用**；schema 含 8 个 model + 1 个 enum：`role`、`user`、`data_pose`、`annotation_result`、`admin_annotation_result`、`audit_log`、`salary_counter`、`data_video`（`user_status`）。核心五表 + 媒体/窗口表 + 管理员终判表 + 共享审计表；旧 6 表方案仍作废，但 2027-01-02 以新结构重新引入共享 `audit_log`（与旧版字段/用途不同）。
 
 ## 目的
-存放 Prisma schema、迁移与（后续）seed 脚本，管理 `nine_axis_label` PostgreSQL 库的结构与版本。
+存放 Prisma schema、迁移与 seed 脚本，管理 `nine_axis_label` PostgreSQL 库的结构与版本。
 
-## 当前内容
+## 当前 schema（8 model + 1 enum）
 
-### schema.prisma（6 个 model + 1 个 enum）
-- `role`（`role`）：`role_id` SMALLINT PK、`role_code` UNIQUE、`role_name`、`can_label`、`vision_data`（2027-01-01 新增，默认 true，前端元数据显隐）、`can_view_progress`、`can_view_others_results`、`can_import_split`。角色与权限合并，种子 3 行：`annotator` / `admin` / `super_admin`；一级权限 `can_label` + `vision_data` 可开关给 admin/annotator，二级权限写死仅 super_admin（admin 的 `can_view_progress` 已归零）。
-- `user`（`user`）：`user_id` UUID PK、`username`（大小写不敏感唯一）、`password_hash`、`display_name`、`role_id` FK → `role`、`status`（`user_status`：`active` / `disabled`）、`created_at` / `updated_at`。
-- `data_pose`（`data_pose`，2026-12-28 由 `data` 更名）：`txt_id` VARCHAR PK、`source_table`、`start_ms`、`end_ms`（CHECK `end_ms > start_ms`）、`video_url`、`video_id` UNIQUE NOT NULL FK → `data_video.video_id`、`created_at`；不存 `label` 与标注人。
-- `annotation_result`（`annotation_result`）：`result_id` UUID PK、`data_id` UNIQUE FK → `data_pose.txt_id`、`annotator_id` FK → `user.user_id`、`label`、`annotated_at`；当前一人模式：一个 data 最多一条结果；`data_id` 列名暂不改。
-- `salary_counter`（`salary_counter`）：`user_id` PK/FK → `user.user_id`、`annotated_count`（CHECK ≥ 0）、`updated_at`；纯计数器，无金额/质量/周期。
-- `data_video`（`data_video`，2026-12-23 新增；2026-12-28 增列）：`video_id` SERIAL 自增 PK、`raw_video`、`start_seconds`、`end_seconds`、`file_path`、`url`、`pet_size`、`segment_seconds`、`materialized` BOOLEAN DEFAULT true；只保存媒体/逻辑窗口引用，无任务状态/操作者/时间等额外字段。
-- **旧 6 表方案已作废**：`auth_session` / `admin_permission` / `offboard_record` / `draft_archive` / `audit_log` 不在当前 schema；旧 schema 与 migration 已备份到仓库外 `D:\nine-axis-label-data\backup-t03b1-20261222\`。
+- `role`（`role`）：`role_id` SMALLINT PK、`role_code` UNIQUE、`role_name`、`can_label`、`vision_data`（2027-01-01，默认 true）、`can_view_progress`、`can_view_others_results`、`can_import_split`、`can_handle_confuse`（2027-01-02，admin/super_admin=true、annotator=false）。一级可开关权限为 `can_label`、`vision_data`、`can_handle_confuse`、`can_view_others_results`（2027-01-02 由二级改为一级；admin 默认 true、annotator 默认 false、super_admin 固定 true，ADR-0025）；二级只有 `can_view_progress`、`can_import_split`，超管自身锁定。
+- `user`（`user`）：`user_id` UUID PK、`username`（大小写不敏感唯一）、`password_hash`、`display_name`、`role_id` FK、`status`（`active`/`disabled`）、`created_at`/`updated_at`；关联标注结果、管理员终判与计件。
+- `data_pose`：`txt_id` PK、`source_table`、`start_ms`、`end_ms`、`video_url`、`video_id` UNIQUE FK → `data_video`、`created_at`；不存五票/管理员终判。
+- `annotation_result`：一窗一行；`result_id` UUID PK、`data_id` UNIQUE FK → `data_pose.txt_id`、旧 `annotator_id/label` 可空兼容；`labeler_1..5`、`labeler_1..5_at`（首次完成，不可变）、`labeler_1..5_user_id`（FK user、索引、与标签/时间同空同有）；**新增 `labeler_1..5_updated_at`（最近修改/乐观 token）、`is_confuse`、`confuse_at`**；CHECK 约束五票/抄送标记一致性。
+- `admin_annotation_result`（2027-01-02）：`admin_result_id` UUID PK、`label_type` SMALLINT DEFAULT 0（0 姿态/1 音频预留）、`source_id` TEXT、`final_label`、`handled_by_user_id` FK user、`handled_at`；`UNIQUE(label_type, source_id)`；无改判/撤销接口，不改五票。
+- `audit_log`（2027-01-02）：共享只增审计。`audit_id` BIGSERIAL、`entity_type`、`entity_id`、`action`、`old_row`/`new_row` JSONB、`actor_user_id`（无 FK）、`db_user`、`changed_at`；由标注结果/管理员终判的数据库触发器写入，审计表拒绝 UPDATE/DELETE/TRUNCATE（DB owner 可绕过，残留）。
+- `salary_counter`：用户计件 `user_id` PK/FK、`annotated_count` CHECK ≥0、`updated_at`；首次占空槽才 +1，改标签/管理员终判不计件。
+- `data_video`：`video_id` SERIAL PK、`raw_video`、`start_seconds`、`end_seconds`、`file_path`、`url`、`pet_size`、`segment_seconds`、`materialized`；CSV 切分输出 `materialized=true` 的实体窗口，`data_pose.video_id` 一对一。
+- `user_status` enum：`active` / `disabled`。旧账号扩展表 `auth_session` / `admin_permission` / `offboard_record` / `draft_archive` 不在 schema；旧审计表已移除，新审计见上。
 
-### 迁移与回滚
-- `migrations/20261222051833_core_minimal_5_tables/migration.sql`：新基线迁移。创建 `user_status` 枚举、5 张表、索引、外键（`ON DELETE RESTRICT`）、自定义 CHECK（非空白、时间段、计数非负、角色码白名单、`lower(username)` 唯一）并插入 3 行角色种子。
-- 同目录 `down.sql`：人工回滚脚本，按依赖逆序删除 5 表与 `user_status` 枚举；不恢复旧 6 表。已实测：执行后仅剩 `_prisma_migrations`，再经 `prisma migrate reset --force` 恢复五表与 3 行角色种子。
-- `migrations/20261223082000_add_data_video/migration.sql`：新增 `data_video` 表与 `raw_video` 索引；自定义 CHECK（`pet_size` small/large、`segment_seconds` 1–10、起止时间合法、非空白）。同目录 `down.sql` 只删除该表。
-- `migrations/20261228154500_rename_data_pose_add_video_link/migration.sql`：把 `data` 改名 `data_pose`、把默认约束名同步为 `data_pose_*`；新增必填唯一 `data_pose.video_id` 外键与 `data_video.materialized`；同目录 `down.sql` 仅在 `data_pose` 为空时回退（不恢复已清理的旧测试数据）。
-- `migrations/20261231233000_add_role_vision_data/migration.sql`：为 `role` 新增 `vision_data`（`BOOLEAN NOT NULL DEFAULT true` + 列注释“可视化前端元数据”），并把 `can_view_progress` / `can_view_others_results` / `can_import_split` 统一更新为仅 `super_admin` 为 true；同目录 `down.sql` 删除该列并恢复 `admin.can_view_progress=true`。
-- 旧 `migrations/20261220080344_t03b_1_accounts_permissions/` 已从迁移目录移除；`_prisma_migrations` 当前记录新 baseline 与后续 3 个迁移。
-- 当前数据库 6 张表：`role`、`user`（3 个开发过渡账号）、`data_pose`、`annotation_result`、`salary_counter`、`data_video`；`data_pose` / `data_video` 各 227 行（2/3/4/5 秒样例：89/59/44/35），`annotation_result` / `salary_counter` 0 行。
+## 迁移与回滚（9 个）
 
-### 测试
-- `../test/core-schema.test.ts`：9 项——当前 5 张核心表 + `data_video`、角色种子与权限矩阵（含 `vision_data` 默认 true、二级权限仅超管）、用户名大小写不敏感唯一、角色外键与非空白 CHECK、data 时间段 CHECK、annotation_result 同一 data 唯一与 label 非空、salary_counter 非负、结果+计数器事务与重复结果不重复计数、更新 label 不重复计数。
-- `../test/role-permissions.test.ts`（6 项）与 `../test/data-assets.test.ts`（2 项）：权限矩阵读取、一级权限双开关与 `/auth/me` 同步、二级权限只读、超管锁定、非法入参；数据资产仅超管与聚合一致性。
-- `../test/data-video.test.ts`：2 项——`data_video` 恰好九列（含 `materialized`）+ `video_id` 自增、非法体型/窗口秒数/起止时间 CHECK 拒绝。
-- `../test/split-core.test.ts`（6 项）与 `../test/split-plans.test.ts`（4 项）：CSV 两格式解析、严格行校验、CSV 驱动窗口、缺行不移位、121 行窗口、无效行整窗剔除、警告确认、扫描/审阅/确认/txt 与两表写入全流程。
-- 其余 API 测试见 `../README.md`；当前 API 全量 93 passed（17 files，含权限管理与数据资产 8 项）。
+1. `20261222051833_core_minimal_5_tables`：基线五表、3 行角色种子、约束；`down.sql`。
+2. `20261223082000_add_data_video`：`data_video` 与约束；`down.sql`。
+3. `20261228154500_rename_data_pose_add_video_link`：`data`→`data_pose`、`video_id` 与 `materialized`；`down.sql`。
+4. `20261231233000_add_role_vision_data`：`role.vision_data`，二级权限收敛仅超管；`down.sql`。
+5. `20270101150000_annotation_result_labeler_columns`：旧列可空、`labeler_1..5` 与首次时间；`down.sql`。
+6. `20270101180000_annotation_result_labeler_user_ids`：`labeler_1..5_user_id`、回填与 CHECK；`down.sql`。
+7. `20270101200000_admin_can_label`：`admin.can_label=true`；`down.sql`。
+8. `20270102000000_annotation_confuse_admin_review_audit`：`role.can_handle_confuse`、`annotation_result.is_confuse/confuse_at/labeler_N_updated_at`、`admin_annotation_result`、`audit_log`、触发器与约束，附 `down.sql`；回填旧标注的 updated_at、计算历史满五票无多数抄送标记。应用前有数据库备份。
+9. `20270102023000_admin_view_others_results`：把 `role.admin.can_view_others_results` 置 true（annotator 保持 false、super_admin 保持 true）；不增字段/表、不改标注或审计，附 `down.sql`；应用前已备份。
 
-### 当前数据
-- `role`：3 行系统种子（脚本内写入迁移，不是演示账号）；`annotator` / `admin` / `super_admin` 的 `vision_data` 均为 true，二级权限仅 `super_admin` 为 true。
-- `user`：3 个开发过渡账号（`superadmin` / `admin` / `annotator`）；`data_pose` / `data_video` 各 227 行（2 秒 89 / 3 秒 59 / 4 秒 44 / 5 秒 35，对应 `model_data/output/qiqi_large` 与 `runtime-data/media/pose-assets/{3s,4s,5s}`）；`annotation_result` / `salary_counter` 0 行。
+迁移前均应有备份；`prisma migrate deploy` 在 API 停止时执行，随后 `prisma generate`。回滚 SQL 不由 Prisma 自动执行，人工回滚会删除新增表/字段/审计数据，必须先备份。
 
-## 相关文件（在 apps/api 根目录）
-- `../prisma7.config.ts`：Prisma CLI 配置（schema 路径、读取 `.env` 的 `DATABASE_URL`）
-- `../.env` / `../.env.example`：数据库连接串（本地 trust 无密码；`.env` 不入库）
-- `../src/db/prisma.ts`：运行时 PrismaClient + `SELECT 1` 健康检查
-- `../src/generated/prisma/`：生成客户端（gitignore，不入库）
+## 当前数据与验证（2027-01-02）
 
-## 常用命令（在仓库根执行）
+- 业务库：`role` 3 行、`user` 8 个开发账号、`data_pose`/`data_video` 各 227 行、`annotation_result` 8 行（其中 2 条满五票抄送待终判）、`salary_counter` 6 行、`admin_annotation_result` 0 行、`audit_log` 10 行（早期 5 条 + 用户验收投票 5 条）；业务账号密码未被全量测试重置。`vision_data` 在当前业务库可被超管关闭，种子默认 true；`can_handle_confuse` 迁移后 admin/super_admin=true、annotator=false；`can_view_others_results` 为 admin=true、annotator=false、super_admin=true。
+- 隔离临时测试库全量 API **23 文件 / 135 项通过**，含 schema、标注并发/冻结、管理员/审计、权限、AI 本地模拟、切分恢复/单实例等；新增表/触发器/回填由 `admin-review`、`core-schema` 等测试覆盖；权限调整后新增 role-permissions、annotations 回归通过。
+- 默认 `pnpm --filter @nine-axis-label/api test` 仍读取 `.env` 的库并会调用 `seedDevAccounts()`；若不想动业务库，须用单独测试库设置 `DATABASE_URL`（本轮验证即如此），该隔离尚未固化为默认测试配置/CI。
+
+## 常用命令（仓库根）
+
 ```powershell
 pnpm --filter @nine-axis-label/api run prisma:validate
 pnpm --filter @nine-axis-label/api run prisma:generate
 pnpm --filter @nine-axis-label/api exec prisma migrate status
-pnpm --filter @nine-axis-label/api exec prisma migrate deploy    # 应用当前迁移
-pnpm --filter @nine-axis-label/api test                          # 当前 93 passed（17 files）
+pnpm --filter @nine-axis-label/api exec prisma migrate deploy
+pnpm --filter @nine-axis-label/api run seed:dev
+pnpm --filter @nine-axis-label/api test   # 当前隔离库 135 passed / 23 files；默认连 .env 库
 ```
-如需从头重建本地空库：先确认无业务数据，再在 `apps/api` 下执行 `prisma migrate reset --force`（清空本地库并重放当前迁移；旧 6 表不会回来）。
 
 ## 入口文档
-1. [数据模型对齐.md](../../../docs/数据模型对齐.md)（当前五表 + data_video 字段字典）
-2. [ADR-0008 首期五表最小核心模型](../../../docs/adr/ADR-0008-首期五表最小核心模型.md)、[ADR-0009 离线视频切分 data_video 表](../../../docs/adr/ADR-0009-离线视频切分data_video表.md)、[ADR-0002 PostgreSQL 主库](../../../docs/adr/ADR-0002-postgresql-主库.md)
-3. [交接文档.md](../../../docs/交接文档.md)、[AGENTS.md](../../../AGENTS.md)
-4. 模块注释规范：[docs/guides/模块注释规范.md](../../../docs/guides/模块注释规范.md)（SQL 迁移用 `--` 头注释）
+
+1. [数据模型对齐.md](../../../docs/数据模型对齐.md)
+2. [ADR-0008](../../../docs/adr/ADR-0008-首期五表最小核心模型.md)、[ADR-0009](../../../docs/adr/ADR-0009-离线视频切分data_video表.md)、[ADR-0022](../../../docs/adr/ADR-0022-五人众数抄送与管理员终判.md)、[ADR-0023](../../../docs/adr/ADR-0023-标注并发审计与备份边界.md)
+3. [交接文档.md](../../../docs/交接文档.md)、[AGENTS.md](../../../AGENTS.md)、[模块注释规范](../../../docs/guides/模块注释规范.md)
 
 ## 约束
-- **每一步先预告并等用户确认**（AGENTS §3 第 10 条）；建表/迁移必须经用户审阅。
-- 迁移必须可 up/down；关键约束（自定义 CHECK、函数唯一索引、种子）写进迁移 SQL。
-- 不把 `.env`、生成客户端、真实数据提交入库；不建金额薪资表。
-- 当前阶段不使用旧 PRD 的 5 人标注/集群/审核/计件账本表；后续扩展唯一入口见 `docs/数据模型对齐.md` §7。
+
+- 迁移必须可 up/down 的思路保留（新增迁移附 `down.sql`）；关键约束/种子写进迁移 SQL；执行前备份。
+- 不把 `.env`、生成客户端、真实数据提交入库；不建金额薪资表；不把音频表/知识库/向量表提前塞进 schema。
+- 每一步先预告、报告并等确认；本轮已按用户批准执行。AI 不运行 Git。

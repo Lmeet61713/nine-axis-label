@@ -1,8 +1,8 @@
 /**
  * 模块：切分分组、组内窗口快照与追加去重（CSV 切分计划 · 2026-12-29）
- * 职责：解析 {宠物名}_{small|large}_{14位时间} 源文件名得到组；读取组目录已有 txt 窗口快照；校验输出根为受管目录；
- *       按磁盘窗口计算追加去重（全量哈希判定，组内连续时用二分快速定位）；重建 collections.txt 注册表。
- * 边界：只读源 CSV 文件名与输出根文件；不访问数据库、不渲染 txt、不依赖计划目录；去重一律以磁盘 txt 为准，注册表仅作展示。
+ * 职责：解析 {宠物名}_{small|large}_{14位时间} 源文件名得到组；读取组目录已有 txt 窗口快照并可选校验 clips/posters 完整；校验输出根为受管目录；
+ *       按真实窗口 endMs 计算追加去重（区间相交即跳过）；重建 collections.txt 注册表。
+ * 边界：只读源 CSV 文件名与输出根文件；不访问数据库、不渲染 txt、不依赖计划目录；扫描/执行要求三类产物完整，重建注册表不因历史缺片崩溃。
  * 关联：split/planStore.ts、split/planRunner.ts、split/executor.ts、split/types.ts、docs/adr/ADR-0015。
  */
 import { createHash } from 'node:crypto'
@@ -10,7 +10,7 @@ import type { Dirent } from 'node:fs'
 import { mkdir, readFile, readdir, rename, stat, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { formatCst, parseSingleDateTime } from './time.ts'
-import { SplitPlanError, WINDOW_MS, type PetSize } from './types.ts'
+import { SplitPlanError, type PetSize } from './types.ts'
 
 export interface GroupInfo {
   /** 组目录名，也是窗口归属键：{宠物名}_{体型}，例如 qiqi_large。 */
@@ -45,6 +45,13 @@ export interface WindowDiff {
   /** 需要跳过的计划窗口下标（0-based，对应传入的 planned 顺序）。 */
   skip: Set<number>
   newCount: number
+}
+
+export interface GroupSnapshotOptions {
+  /** 为 true 时逐个校验已有窗口的 clips/win_*.mp4 与 posters/win_*.jpg；注册表重建默认不启用，避免历史缺片阻断展示。 */
+  requireArtifacts?: boolean
+  /** 仅用于执行器识别本计划已发布窗口时，将本计划 txt 从基线快照中排除。 */
+  ignoreTxtFiles?: ReadonlySet<string>
 }
 
 export const REGISTRY_FILE = 'collections.txt'
@@ -105,7 +112,11 @@ export function windowsSha(windows: GroupWindow[]): string {
   return createHash('sha256').update(text).digest('hex')
 }
 
-export async function readGroupSnapshot(outputRoot: string, group: GroupInfo): Promise<GroupSnapshot> {
+export async function readGroupSnapshot(
+  outputRoot: string,
+  group: GroupInfo,
+  options: GroupSnapshotOptions = {},
+): Promise<GroupSnapshot> {
   const groupDir = groupDirOf(outputRoot, group)
   const labelsDir = join(groupDir, 'labels_txt')
   let entries: string[]
@@ -119,6 +130,7 @@ export async function readGroupSnapshot(outputRoot: string, group: GroupInfo): P
     if (!TXT_NAME_RE.test(file)) {
       throw new SplitPlanError('OUTPUT_NOT_MANAGED', `组目录 ${groupDir} 中存在非窗口文件：${file}`)
     }
+    if (options.ignoreTxtFiles?.has(file)) continue
     const text = await readFile(join(labelsDir, file), 'utf8')
     const winIdText = txtValue(text, 'win_id')
     const startText = txtValue(text, 't_start')
@@ -134,6 +146,23 @@ export async function readGroupSnapshot(outputRoot: string, group: GroupInfo): P
   windows.sort((left, right) => left.startMs - right.startMs || left.winId - right.winId)
   const lastEndMs = windows.length > 0 ? Math.max(...windows.map((window) => window.endMs)) : null
   const nextWinId = windows.reduce((max, window) => Math.max(max, window.winId), -1) + 1
+  if (options.requireArtifacts) {
+    const clipNames = new Set(await readdir(join(groupDir, 'clips')).catch(() => [] as string[]))
+    const posterNames = new Set(await readdir(join(groupDir, 'posters')).catch(() => [] as string[]))
+    const missing: string[] = []
+    for (const window of windows) {
+      const base = window.file.replace(/\.txt$/, '')
+      if (!clipNames.has(`${base}.mp4`)) missing.push(`${window.file} 缺少 clips/${base}.mp4`)
+      if (!posterNames.has(`${base}.jpg`)) missing.push(`${window.file} 缺少 posters/${base}.jpg`)
+    }
+    if (missing.length > 0) {
+      throw new SplitPlanError(
+        'OUTPUT_INCOMPLETE',
+        `组 ${group.name} 的已有窗口缺少切片或海报，不能按完整窗口继续追加：${missing.slice(0, 3).join('；')}${missing.length > 3 ? ` 等 ${missing.length} 项` : ''}`,
+        missing.slice(0, 20),
+      )
+    }
+  }
   return { group, groupDir, windows, lastEndMs, nextWinId, windowsSha256: windowsSha(windows) }
 }
 
@@ -175,7 +204,7 @@ export async function assertManagedOutputRoot(outputRoot: string): Promise<void>
   }
 }
 
-/** 组内已有窗口在时间上首尾相接（无空洞）时，重复窗口必为连续段，可二分定位。 */
+/** 组内已有窗口在时间上首尾相接（无空洞）；作为诊断/测试辅助保留，diffWindows 现直接双指针按真实 endMs 判交叠。 */
 export function isContiguous(windows: GroupWindow[]): boolean {
   for (let index = 1; index < windows.length; index += 1) {
     if (windows[index]?.startMs !== windows[index - 1]?.endMs) return false
@@ -183,41 +212,20 @@ export function isContiguous(windows: GroupWindow[]): boolean {
   return true
 }
 
-function lowerBound(planned: WindowSpan[], predicate: (window: WindowSpan) => boolean): number {
-  let low = 0
-  let high = planned.length
-  while (low < high) {
-    const middle = (low + high) >> 1
-    const window = planned[middle]
-    if (!window) break
-    if (predicate(window)) high = middle
-    else low = middle + 1
-  }
-  return low
-}
-
 /**
  * 计算需要跳过的计划窗口：与组内已有窗口起点相同或时间区间相交即跳过。
- * 已有窗口连续时用两次二分定位重复段；存在空洞时回退双指针全量判断，避免漏掉中间新增窗口。
+ * 直接用每个计划窗口的真实 endMs（不再用 2 秒常量），双指针适用于连续组和含空洞的组。
  */
-export function diffWindows(planned: WindowSpan[], existing: GroupWindow[], windowMs = WINDOW_MS): WindowDiff {
+export function diffWindows(planned: WindowSpan[], existing: GroupWindow[]): WindowDiff {
   const skip = new Set<number>()
   if (existing.length === 0 || planned.length === 0) return { skip, newCount: planned.length }
-  if (isContiguous(existing)) {
-    const firstStart = existing[0]?.startMs ?? 0
-    const lastEnd = existing[existing.length - 1]?.endMs ?? 0
-    const from = lowerBound(planned, (window) => window.startMs + windowMs > firstStart)
-    const to = lowerBound(planned, (window) => window.startMs >= lastEnd)
-    for (let index = from; index < to; index += 1) skip.add(index)
-    return { skip, newCount: planned.length - skip.size }
-  }
   let pointer = 0
   for (let index = 0; index < planned.length; index += 1) {
     const window = planned[index]
     if (!window) continue
     while (pointer < existing.length && (existing[pointer]?.endMs ?? 0) <= window.startMs) pointer += 1
     const candidate = existing[pointer]
-    if (candidate && candidate.startMs < window.startMs + windowMs) skip.add(index)
+    if (candidate && candidate.startMs < window.endMs) skip.add(index)
   }
   return { skip, newCount: planned.length - skip.size }
 }

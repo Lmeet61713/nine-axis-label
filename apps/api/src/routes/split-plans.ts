@@ -1,11 +1,11 @@
 /**
  * 模块：CSV 切分计划路由（CSV 切分计划 · 2026-12-28）
- * 职责：超管 multipart 上传 CSV 创建计划、读取当前/指定计划与窗口分页、确认执行与取消；所有接口要求 can_import_split。
- * 边界：上传只落盘到计划目录；扫描/执行异步推进状态；不直接写用户输出目录、不写数据库。
+ * 职责：超管 multipart 上传 CSV、读取当前/指定计划与窗口分页、确认执行与取消；所有接口要求 can_import_split。
+ * 边界：上传临时文件在锁外；最终建计划/登记扫描由 planRunner.createSplitPlan 在生命周期互斥内完成；不直接写用户输出目录、不写数据库。
  * 关联：split/planStore.ts、split/planRunner.ts、split/types.ts、web AppDataImportView.vue。
  */
 import { createWriteStream } from 'node:fs'
-import { copyFile, mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, isAbsolute, join, resolve } from 'node:path'
 import { pipeline } from 'node:stream/promises'
@@ -13,29 +13,23 @@ import type { FastifyInstance, FastifyReply } from 'fastify'
 import { requirePermission } from '../auth/require-user.ts'
 import { parseSourceFilename } from '../split/groups.ts'
 import {
-  ensurePlanDirectory,
   isValidPlanId,
-  removePlanDirectory,
   readWindows,
-  sourceFilePath,
   validatePaths,
-  writeState,
 } from '../split/planStore.ts'
 import {
   cancelPlan,
+  createSplitPlan,
   getCurrentPublicPlan,
   getPublicPlan,
   hasBlockingPlan,
   requestExecution,
-  startScanJob,
 } from '../split/planRunner.ts'
-import { newPlanId } from '../split/time.ts'
 import {
   SplitPlanError,
   WINDOW_SECONDS,
   WINDOW_SECONDS_MAX,
   WINDOW_SECONDS_MIN,
-  type PlanState,
   type PlanStatus,
 } from '../split/types.ts'
 
@@ -50,6 +44,7 @@ class UploadValidationError extends Error {
 }
 
 const STORAGE_CONFLICT_CODES = new Set([
+  'SPLIT_BUSY',
   'PLAN_NOT_PENDING',
   'PLAN_STALE',
   'PLAN_HASH_MISMATCH',
@@ -131,9 +126,6 @@ export async function splitPlanRoutes(app: FastifyInstance): Promise<void> {
       return reply.code(409).send({ error: 'SPLIT_BUSY', message: '已有待审或执行中的切分计划，请先处理当前计划' })
     }
     let uploadDir = ''
-    let planId = ''
-    let planCreated = false
-    let launched = false
     try {
       uploadDir = await mkdtemp(join(tmpdir(), 'nine-axis-split-upload-'))
       const tempFile = join(uploadDir, 'source.csv')
@@ -167,40 +159,18 @@ export async function splitPlanRoutes(app: FastifyInstance): Promise<void> {
       const group = parseSourceFilename(uploadedName)
       const windowSeconds = parseWindowSeconds(fields.windowSeconds)
       await validatePaths(videoDir, outputDir)
-      if (await hasBlockingPlan()) {
-        return reply.code(409).send({ error: 'SPLIT_BUSY', message: '已有待审或执行中的切分计划，请先处理当前计划' })
-      }
-      planId = newPlanId()
-      await ensurePlanDirectory(planId)
-      planCreated = true
-      await copyFile(tempFile, sourceFilePath(planId))
-      const now = new Date().toISOString()
-      const state: PlanState = {
-        schemaVersion: 1,
-        planId,
-        status: 'scanning',
+      const created = await createSplitPlan({
+        sourceTempFile: tempFile,
         originalFilename: uploadedName,
         videoDir,
         outputDir,
-        petSize: group.size,
         group,
         windowSeconds,
         ignoreMismatchedVideos: (fields.ignoreMismatchedVideos ?? '').trim() === 'true',
         createdBy: viewer.username,
-        createdAt: now,
-        updatedAt: now,
-        progress: { stage: 'scanning', current: 0, total: 0, message: '等待扫描' },
-        error: null,
-        result: null,
-      }
-      await writeState(state)
-      startScanJob(planId)
-      launched = true
-      return reply.code(202).send({ planId, status: 'scanning' satisfies PlanStatus })
+      })
+      return reply.code(202).send({ planId: created.planId, status: created.status satisfies PlanStatus })
     } catch (error) {
-      if (planCreated && planId && !launched) {
-        await removePlanDirectory(planId).catch(() => undefined)
-      }
       return sendRouteError(reply, error)
     } finally {
       if (uploadDir) await rm(uploadDir, { recursive: true, force: true }).catch(() => undefined)

@@ -1,7 +1,7 @@
 /**
  * 模块：开发期过渡账号初始化（T04 开发登录）
- * 职责：幂等写入三个开发过渡账号（superadmin / admin / annotator），按 username upsert，密码来自 DEV_INITIAL_PASSWORD（开发阶段默认 123456）。
- * 边界：仅开发/测试使用；不创建角色、不改表结构、不用于生产；重复执行会把这三个账号恢复为开发初始密码。
+ * 职责：幂等写入开发过渡账号（superadmin / admin / annotator）与 5 个多标注员列账号（labeler_1..labeler_5，角色均为 annotator），按 username upsert，密码来自 DEV_INITIAL_PASSWORD（本地开发环境变量；不在文档中记录默认值）。
+ * 边界：仅开发/测试使用；不创建角色、不改表结构、不用于生产；重复执行会把这些账号恢复为开发初始密码；labeler_N 只是开发账号名，不再与结果列固定对应，写入按 user_id 动态占槽（见 auth/labelerSlot.ts）。
  * 关联：user / role 表；开发登录方案（2026-12-22）。
  */
 import 'dotenv/config'
@@ -12,6 +12,11 @@ export const DEV_ACCOUNTS = [
   { username: 'superadmin', displayName: '超级管理员', roleCode: 'super_admin' },
   { username: 'admin', displayName: '管理员', roleCode: 'admin' },
   { username: 'annotator', displayName: '标注员', roleCode: 'annotator' },
+  { username: 'labeler_1', displayName: '标注员1', roleCode: 'annotator' },
+  { username: 'labeler_2', displayName: '标注员2', roleCode: 'annotator' },
+  { username: 'labeler_3', displayName: '标注员3', roleCode: 'annotator' },
+  { username: 'labeler_4', displayName: '标注员4', roleCode: 'annotator' },
+  { username: 'labeler_5', displayName: '标注员5', roleCode: 'annotator' },
 ] as const
 
 export interface SeededDevAccount {

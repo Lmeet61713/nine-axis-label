@@ -1,11 +1,13 @@
 /**
- * 模块：姿态预览接口类型与展示文案（姿态标注预览 · 2026-12-27）
- * 职责：定义 /api/pose/clips 的响应结构（含标签清单与每段标注状态）与标注提交结果，提供体型中文名，供 AppPoseView 使用。
- * 边界：只做类型与纯展示辅助；不发起请求、不持久化状态；标签清单由服务端下发，前端不硬编码。
- * 关联：views/AppPoseView.vue、apps/api/src/routes/pose-clips.ts、apps/api/src/routes/pose-annotations.ts。
+ * 模块：姿态预览接口类型与展示文案（姿态标注预览 · 2026-12-27；多标注员列 · 2027-01-01）
+ * 职责：定义 /api/pose/clips 的响应结构（本人标注/updatedAt、可写列、五人窗口状态/终判、受 canViewOthersResults 控制的他人槽位结果）与标注提交结果，提供体型中文名供 AppPoseView 使用。
+ * 边界：只做类型与纯展示辅助；不发起请求、不持久化状态；标签清单由服务端下发，前端不硬编码；不计算多数/抄送，一律使用接口的 voteState/finalLabel。
+ * 关联：views/AppPoseView.vue、apps/api/src/routes/pose-clips.ts、apps/api/src/routes/pose-annotations.ts、apps/api/src/auth/labelerSlot.ts；ADR-0017。
  */
 
 export type PosePetSize = 'small' | 'large'
+export type PoseVoteState = 'collecting' | 'final' | 'confused' | 'resolved'
+export type PoseFinalizedBy = 'majority' | 'admin' | null
 
 export interface PoseClipGroup {
   key: string
@@ -14,13 +16,25 @@ export interface PoseClipGroup {
   clipCount: number
 }
 
-/** 一段窗口的标注状态；label 为 null 表示当前账号看不到标签内容（他人标注且无查看权限）。 */
+/** 当前账号自己的一条标注结果（宽表列 annotation_result.labeler_N）。 */
 export interface PoseAnnotation {
   label: string | null
   annotatedAt: string
+  /** 最近一次改标签时间，用作编辑时的 expectedUpdatedAt；首次完成时间仍为 annotatedAt。 */
+  updatedAt: string
   /** true = 当前账号自己标注的，可改标签。 */
   mine: boolean
+  /** 结果列号 1–5（labeler_1..labeler_5）。 */
+  slotNo: number
   annotatorDisplayName: string | null
+}
+
+/** 其他标注员列的摘要（仅 canViewOthersResults：管理员默认开、标注员默认关、超管固定开）：对应 annotation_result.labeler_1..5。 */
+export interface PoseOtherAnnotation {
+  slotNo: number
+  label: string
+  annotatedAt: string
+  annotatorDisplayName: string
 }
 
 /** PUT /api/pose/clips/:videoId/annotation 的成功响应。 */
@@ -29,6 +43,13 @@ export interface PoseAnnotationSaved {
   label: string
   annotatedAt: string
   mine: true
+  slotNo: number
+  updatedAt: string
+  filledSlots: number
+  isConfuse: boolean
+  voteState: PoseVoteState
+  finalLabel: string | null
+  finalizedBy: PoseFinalizedBy
 }
 
 export interface PoseClipItem {
@@ -45,8 +66,23 @@ export interface PoseClipItem {
   playUrl: string
   /** 窗口首帧海报地址（posters/win_XXXXXX.jpg），用于快速连点时先显示静态首帧。 */
   posterUrl: string
+  /** 当前账号自己的结果（未写则为 null）。 */
   annotation: PoseAnnotation | null
+  /** 当前账号本次可写入的列号：未写过该窗口且仍有空列时为最小空列 1–5；已写或 5 列已满/无 canLabel 为 null。 */
+  nextSlot: number | null
+  /** 该窗口 5 个 labeler 列中已填写的数量（0–5）。 */
+  filledSlots: number
+  isConfuse: boolean
+  confuseAt: string | null
+  /** 收集中 / 多数定稿 / 抄送待处理 / 管理员已终判。 */
+  voteState: PoseVoteState
+  finalLabel: string | null
+  finalizedBy: PoseFinalizedBy
+  /** 仅超管可见的其他标注员列结果；标注员/管理员为空数组。 */
+  otherAnnotations: PoseOtherAnnotation[]
 }
+
+/** 账号身份统一按角色 permission（canLabel）判定，不再按用户名区分 annotator / labeler_N。 */
 
 export interface PoseClipsResponse {
   groups: PoseClipGroup[]

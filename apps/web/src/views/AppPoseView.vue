@@ -1,8 +1,8 @@
 <!--
-  模块：姿态标注页（/app/pose，姿态标注预览 + 基础标注 · 2026-12-27 / 2026-12-31）
-  职责：读取 /api/pose/clips 的窗口，按 (segmentSeconds, petSize) 切分方案分组；三路 video 轮换——一路显示当前窗口，另两路提前载入并解码下一段与下下段，点击“下一段”只做切换；预热未命中时立刻切到目标槽并显示 poster 首帧（静态图），视频 ready 后开播；右侧面板提供 9 个姿态标签选择与提交，提交成功后自动进入下一段，并显示本组已标注进度。
-  边界：每次只持有当前与后两段三片（不加载、不缓存完整源视频）；标签清单与标注状态全部来自接口，前端不硬编码标签；不做草稿/自动保存、审核返工、多人聚合与任务分配；无 can_label 的账号只读预览。
-  关联：poseClips.ts、stores/auth.ts、router/index.ts、apps/api/src/routes/pose-clips.ts、apps/api/src/routes/pose-annotations.ts；ADR-0014、ADR-0008。
+  模块：姿态标注页（/app/pose，姿态标注预览 + 基础标注 · 2026-12-27 / 2026-12-31；多标注员结果列 2027-01-01）
+  职责：读取 /api/pose/clips 的窗口并三路 video 轮换预热；右侧面板选择 9 个姿态标签提交，写入当前账号按 user_id 归属的槽位；提交成功后自动进入下一段，并显示本人标注、最近修改 token、已填人数、五人多数/抄送/管理员终判状态。
+  边界：每次只持有当前与后两段三片；标签清单与状态全部来自接口；任何 can_label 账号可写，窗满 5 票后标签与提交均冻结；编辑时必须携带接口返回的 updatedAt 作 expectedUpdatedAt，冲突时刷新；不做草稿/自动保存、审核返工或任务分配。
+  关联：poseClips.ts、stores/auth.ts、router/index.ts、apps/api/src/routes/pose-clips.ts、apps/api/src/routes/pose-annotations.ts、apps/api/src/auth/labelerSlot.ts；ADR-0014、ADR-0017。
 -->
 <script setup lang="ts">
 import axios from 'axios'
@@ -20,6 +20,8 @@ import { useAuthStore } from '../stores/auth'
 
 const auth = useAuthStore()
 const canLabel = computed(() => auth.user?.permissions.canLabel === true)
+/** 统一标注员身份：凡 can_label 账号都可写，按窗口动态占最小空列；普通管理员按权限也可写，抄送终判走 /app/review。 */
+const canAnnotate = computed(() => canLabel.value)
 /** 元数据显隐权限：超管始终可用；其他角色由 role.vision_data 决定（默认开启，超管可关闭）。 */
 const visionDataAllowed = computed(
   () => auth.user?.roleCode === 'super_admin' || auth.user?.permissions.visionData === true,
@@ -115,19 +117,20 @@ const canGoPrevious = computed(() => currentIndex.value > 0 && !groupLoading.val
 const canGoNext = computed(() => currentIndex.value < clips.value.length - 1 && !groupLoading.value)
 const annotatedCount = computed(() => clips.value.filter((clip) => clip.annotation !== null).length)
 const groupTotal = computed(() => clips.value.length)
-/** 我的标注（可改标签）；他人已标注时为 null 且窗口只读。 */
+/** 我的标注（可改标签）；本账号对应的 labeler_N 列为空时为 null。 */
 const mineAnnotation = computed(() => {
   const annotation = currentClip.value?.annotation ?? null
   return annotation?.mine ? annotation : null
 })
-const currentLocked = computed(() => currentClip.value?.annotation?.mine === false)
+const windowFrozen = computed(() => (currentClip.value?.filledSlots ?? 0) >= 5)
 const saveDisabled = computed(
   () =>
-    !canLabel.value ||
-    currentLocked.value ||
+    !canAnnotate.value ||
     saving.value ||
     selectedLabel.value === null ||
-    (mineAnnotation.value !== null && mineAnnotation.value.label === selectedLabel.value),
+    (mineAnnotation.value !== null &&
+      (mineAnnotation.value.label === selectedLabel.value || windowFrozen.value)) ||
+    (mineAnnotation.value === null && currentClip.value?.nextSlot === null),
 )
 
 function groupLabel(group: PoseClipGroup): string {
@@ -269,23 +272,56 @@ function clearAdvanceTimer(): void {
   }
 }
 
-/** 提交当前窗口标签：成功写库后 260ms 自动进入下一段（末段停留）。 */
+/** 刷新当前方案但保留正在看的窗口（空列被并发占用时刷新 nextSlot / 占用状态）。 */
+async function refreshPreservingClip(): Promise<void> {
+  const group = selectedGroup.value
+  const keepVideoId = currentClip.value?.videoId ?? null
+  if (!group) return
+  await loadGroup(group)
+  if (keepVideoId === null) return
+  const index = clips.value.findIndex((item) => item.videoId === keepVideoId)
+  if (index > 0) {
+    currentIndex.value = index
+    activateClip(index)
+  }
+}
+
+/** 提交当前窗口标签：统一标注员身份，按窗口动态占下一个空列（或更新本人已占列）；成功后 260ms 自动下一段。 */
 async function submitAnnotation(): Promise<void> {
   const clip = currentClip.value
   const label = selectedLabel.value
-  if (!canLabel.value || !clip || label === null || saveDisabled.value) return
+  if (!canAnnotate.value || !clip || label === null || saveDisabled.value) return
   saving.value = true
   saveError.value = ''
   saveNotice.value = ''
   try {
-    const response = await http.put<PoseAnnotationSaved>(`/pose/clips/${clip.videoId}/annotation`, { label })
+    const wasMine = clip.annotation !== null
+    const payload: { label: string; slotNo?: number; expectedUpdatedAt?: string } = { label }
+    if (!wasMine && clip.nextSlot !== null) payload.slotNo = clip.nextSlot
+    if (wasMine && clip.annotation !== null) payload.expectedUpdatedAt = clip.annotation.updatedAt
+    const response = await http.put<PoseAnnotationSaved>(`/pose/clips/${clip.videoId}/annotation`, payload)
     clip.annotation = {
       label: response.data.label,
       annotatedAt: response.data.annotatedAt,
+      updatedAt: response.data.updatedAt,
       mine: true,
+      slotNo: response.data.slotNo,
       annotatorDisplayName: null,
     }
-    saveNotice.value = `已保存：${response.data.label}`
+    clip.nextSlot = null
+    clip.filledSlots = response.data.filledSlots
+    clip.isConfuse = response.data.isConfuse
+    clip.voteState = response.data.voteState
+    clip.finalLabel = response.data.finalLabel
+    clip.finalizedBy = response.data.finalizedBy
+    let outcome = ''
+    if (response.data.voteState === 'confused') outcome = ' · 五票无多数，已抄送管理员'
+    else if (response.data.voteState === 'final' && response.data.finalLabel) {
+      outcome = ` · 多数定稿：${response.data.finalLabel}`
+    } else if (response.data.voteState === 'resolved' && response.data.finalLabel) {
+      outcome = ` · 管理员终判：${response.data.finalLabel}`
+    }
+    saveNotice.value = `已保存：${response.data.label} · labeler_${response.data.slotNo}${outcome}`
     if (canGoNext.value) {
       clearAdvanceTimer()
       advanceTimer = window.setTimeout(() => {
@@ -294,7 +330,12 @@ async function submitAnnotation(): Promise<void> {
       }, 260)
     }
   } catch (error) {
-    saveError.value = errorMessage(error, '保存标注失败，请稍后重试。')
+    const message = errorMessage(error, '保存标注失败，请稍后重试。')
+    const status = axios.isAxiosError(error) ? error.response?.status : undefined
+    if (status === 409) {
+      await refreshPreservingClip()
+    }
+    saveError.value = message
   } finally {
     saving.value = false
   }
@@ -478,7 +519,7 @@ onBeforeUnmount(() => {
         <p class="eyebrow"><span class="eyebrow-dot" aria-hidden="true" />POSE ANNOTATION · 姿态标注</p>
         <h1 id="pose-title">姿态视频标注</h1>
         <p class="page-lead">
-          逐段查看姿态窗口并给出标签；选择标签提交后自动进入下一段。当前一人一结果，提交即写入标注结果。
+          逐段查看姿态窗口并给出标签；同一窗口最多五位不同标注员各写一列，提交后自动进入下一段；满五位冻结，按众数定稿或抄送管理员。
         </p>
       </div>
       <div class="heading-side">
@@ -679,22 +720,44 @@ onBeforeUnmount(() => {
             </div>
 
             <p v-if="mineAnnotation" class="annotation-status annotation-status--mine">
-              我的标注：<strong>{{ mineAnnotation.label }}</strong>
+              我的标注：<strong>{{ mineAnnotation.label }}</strong> · labeler_{{ mineAnnotation.slotNo }}
             </p>
-            <p v-else-if="currentLocked" class="annotation-status annotation-status--locked">
-              已被其他标注员标注<template v-if="currentClip.annotation?.label">：{{ currentClip.annotation.label }}</template>
-              <template v-if="currentClip.annotation?.annotatorDisplayName"> · {{ currentClip.annotation.annotatorDisplayName }}</template>
+            <p v-else-if="canAnnotate && currentClip.nextSlot !== null" class="annotation-status">
+              尚未标注 · 本次写入 labeler_{{ currentClip.nextSlot }}（已填 {{ currentClip.filledSlots }} / 5）
+            </p>
+            <p v-else-if="canAnnotate" class="annotation-status annotation-status--locked">
+              该窗口 5 个标注位已填满
             </p>
             <p v-else class="annotation-status">尚未标注</p>
 
-            <div v-if="canLabel" class="label-grid" role="group" aria-label="姿态标签">
+            <p v-if="currentClip.voteState === 'final' && currentClip.finalLabel" class="annotation-status annotation-status--locked">
+              五人多数定稿：<strong>{{ currentClip.finalLabel }}</strong>
+            </p>
+            <p v-else-if="currentClip.voteState === 'confused'" class="annotation-status annotation-status--locked">
+              五票无多数，已抄送管理员待终判
+            </p>
+            <p v-else-if="currentClip.voteState === 'resolved' && currentClip.finalLabel" class="annotation-status annotation-status--locked">
+              管理员终判：<strong>{{ currentClip.finalLabel }}</strong>
+            </p>
+
+            <div v-if="currentClip.otherAnnotations.length > 0" class="other-annotations" aria-label="其他标注员结果">
+              <p
+                v-for="item in currentClip.otherAnnotations"
+                :key="item.slotNo"
+                class="annotation-status annotation-status--locked"
+              >
+                labeler_{{ item.slotNo }}：<strong>{{ item.label }}</strong> · {{ item.annotatorDisplayName }}
+              </p>
+            </div>
+
+            <div v-if="canAnnotate" class="label-grid" role="group" aria-label="姿态标签">
               <button
                 v-for="label in labelOptions"
                 :key="label"
                 type="button"
                 class="label-chip"
                 :class="{ 'is-active': selectedLabel === label }"
-                :disabled="currentLocked || saving"
+                :disabled="saving || windowFrozen"
                 :aria-pressed="selectedLabel === label"
                 @click="selectedLabel = label"
               >
@@ -707,13 +770,13 @@ onBeforeUnmount(() => {
             <p v-else-if="saveNotice" class="annotation-notice" aria-live="polite">{{ saveNotice }}</p>
 
             <button
-              v-if="canLabel"
+              v-if="canAnnotate"
               type="button"
               class="annotation-submit"
               :disabled="saveDisabled"
               @click="submitAnnotation"
             >
-              {{ saving ? '保存中…' : '提交标注' }}
+              {{ saving ? '保存中…' : windowFrozen ? '窗口已冻结' : '提交标注' }}
             </button>
           </div>
         </aside>
@@ -1437,6 +1500,21 @@ h1 {
 
 .annotation-status--locked {
   color: #8a6a4c;
+}
+
+.other-annotations {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: rgba(247, 251, 245, 0.72);
+}
+
+.other-annotations .annotation-status {
+  margin: 0;
+}
+
+.other-annotations .annotation-status + .annotation-status {
+  margin-top: 4px;
 }
 
 .label-grid {

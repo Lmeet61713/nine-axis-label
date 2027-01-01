@@ -23,6 +23,7 @@ export interface AuthUser {
     canViewOthersResults: boolean
     canImportSplit: boolean
     visionData: boolean
+    canHandleConfuse: boolean
   }
 }
 

@@ -1,7 +1,7 @@
 # ADR-0015-CSV 切分计划与 data_pose 窗口写入
 
 - 日期：2026-12-28
-- 状态：Accepted
+- 状态：Accepted（部分被 [ADR-0021](ADR-0021-CSV切分一致性与计划单实例并发.md) 取代：执行一致性、单实例并发、组快照/恢复与真实 `endMs` 去重；当前执行口径以 ADR-0021 为准）
 - 关联：[ADR-0009](ADR-0009-离线视频切分data_video表.md)、[ADR-0014](ADR-0014-姿态标注实验切片预览与多切分方案.md)、[数据模型对齐](../数据模型对齐.md)、[split 模块 README](../../apps/api/src/split/README.md)
 
 ## 背景

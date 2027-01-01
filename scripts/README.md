@@ -6,6 +6,7 @@
 
 ## 当前内容
 - `recut-pose-assets.mjs`（2027-01-01）：清理 `data_pose`/`data_video` 中 11 条 split-test 残留行（仅 `annotation_result` 为 0 时），再以超管身份调用 `/api/split-plans` 对同一份 `qiqi_large_20261228123023.csv` + 视频切出 3/4/5 秒数据到 `runtime-data/media/pose-assets/{3s,4s,5s}`；不打印密码/Cookie，保留现有 89 条 2 秒数据。
+- `benchmark-annotation-writes.mjs`（2027-01-01）：DB 层对比 200 窗逐窗单条事务 vs 5 条批量事务的 P50/P95/总耗时（临时数据、结束清理、不动真实 227 窗）；实测结果记录在 `docs/性能记录-标注写入.md`。
 
 ## 规划内容
 - 离线切分脚本 —— 视频切段、生成分段元数据

@@ -56,3 +56,6 @@ model_data/csv/模拟原始数据_60Hz_50分钟_180000行.csv
 model_data/split-test/video/
 model_data/split-test/video-mixed/
 model_data/split-test/out*/
+
+# 用户提供的真实环境视频/音频：仅本地验证，不入库（2027-01-02 用户明确不提交真实音视频）
+model_data/virce/

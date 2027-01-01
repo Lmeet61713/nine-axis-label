@@ -51,14 +51,23 @@ describe('开发登录与超管建号', () => {
     expect(await verifyPassword('123456', 'not-a-valid-hash')).toBe(false)
   })
 
-  it('三个开发过渡账号已存在，角色与哈希正确', async () => {
+  it('三个开发过渡账号与 labeler_1..5 已存在，角色与哈希正确', async () => {
     const users = await prisma.user.findMany({
-      where: { username: { in: ['superadmin', 'admin', 'annotator'] } },
+      where: {
+        username: {
+          in: ['superadmin', 'admin', 'annotator', 'labeler_1', 'labeler_2', 'labeler_3', 'labeler_4', 'labeler_5'],
+        },
+      },
       include: { role: true },
     })
     expect(users.map((user) => `${user.username}:${user.role.roleCode}`).sort()).toEqual([
       'admin:admin',
       'annotator:annotator',
+      'labeler_1:annotator',
+      'labeler_2:annotator',
+      'labeler_3:annotator',
+      'labeler_4:annotator',
+      'labeler_5:annotator',
       'superadmin:super_admin',
     ])
     for (const user of users) {
@@ -78,6 +87,7 @@ describe('开发登录与超管建号', () => {
       canViewOthersResults: true,
       canImportSplit: true,
       visionData: true,
+      canHandleConfuse: true,
     })
     expect(JSON.stringify(body)).not.toContain('passwordHash')
     const raw = res.headers['set-cookie']

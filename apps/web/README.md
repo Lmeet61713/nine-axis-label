@@ -1,6 +1,11 @@
 # web
+> **2027-01-02 权限调整（最新）**：`profilePermissions.ts` 把“查看他人结果”从二级锁定移到一级权限；超管可分别开关普通管理员（默认开）和标注员（默认关），超管固定开。管理员姿态页可见其他槽位标签与标注人显示名，标注员默认不可见；无头 Edge **9 项**检查通过，根 `typecheck`/`build` 通过。
+>
+> **2027-01-02 当前状态（上一轮）**：新增 `/app/review` 抄送终判页（仅 `canHandleConfuse` 可见）、`AssistantWidget.vue` 全局 AI 问答浮窗（内部页右下角、单轮、未接知识库）、姿态页满 5 票冻结/过期 token/众数/抄送/管理员终判状态提示、权限页“处理抄送标注”开关；顶栏在原三栏目后按权限显示“抄送处理”。`vue-tsc --noEmit`、生产 build 通过；无头 Edge 14 项通过（真实 AI 回答、权限开关默认值、管理员空态、标注员拒绝态、公开首页无浮窗；无 page error）。
+>
+> 下面旧状态段中的“只输出 txt / 实验切片 / 正式标注未接入 / 只有两个一级权限”等是历史记录；当前文件与行为以本段和 `AppReviewView.vue`、`AssistantWidget.vue`、`AppPoseView.vue`、`profilePermissions.ts` 为准。
 
-> 状态：品牌首屏（含 2026-12-23 开场三幕首版）、开发登录、内部首页三栏目、个人主页第一版、**CSV 切分计划页（2026-12-28，ADR-0015）**与**姿态标注实验切片视频预览（2026-12-27，ADR-0014）**已就绪——`/app/data/import` 允许超管上传 CSV + 视频文件夹 + 输出文件夹，扫描 2 秒窗计划后同页审阅/确认，执行只输出 txt 并写 `data_pose`/`data_video`；姿态页 `/app/pose` 只读展示已实体化的切片。正式标注/标签提交、物理视频切片、真实视频时钟校准与分配页面尚未接入。
+> 历史状态（至 2027-01-01）：品牌首屏（含 2026-12-23 开场三幕首版）、开发登录、内部首页三栏目、个人主页第一版、**CSV 切分计划页（2026-12-28，ADR-0015）**与**姿态标注实验切片视频预览（2026-12-27，ADR-0014）**已就绪——`/app/data/import` 允许超管上传 CSV + 视频文件夹 + 输出文件夹，扫描 2 秒窗计划后同页审阅/确认，执行只输出 txt 并写 `data_pose`/`data_video`；姿态页 `/app/pose` 只读展示已实体化的切片。正式标注/标签提交、物理视频切片、真实视频时钟校准与分配页面尚未接入。
 
 ## 目的
 
@@ -12,31 +17,40 @@
 - 开发期 Vite 代理 `/api` → `http://127.0.0.1:3000`（同源，无需 CORS）
 - 类型检查 `vue-tsc --noEmit`；构建 `vite build`
 
-## 当前内容
+## 2027-01-02 增量（上一轮：切分/多人/审计/AI；权限调整见文件顶部）
+
+- `src/components/AssistantWidget.vue`：挂在 `AppShell` 上的全局 AI 问答浮点/浮窗；只在 `/app` 内部页（公开首页/登录页无）；点击开关、Esc 关闭、关闭清空；单轮提问调用 `POST /api/assistant/ask`；固定免责提示“尚未接入公司知识库/标注规范”；纯文本渲染；后端未配置/超时/错误显示后端友好消息；不保存历史。
+- `src/views/AppReviewView.vue` + 路由 `/app/review`：仅 `canHandleConfuse` 的 active 用户可见/可请求；待处理/已处理 tab、来源编号、类型（当前仅姿态）、五票分布、终判/处理人/时间、视频预览、选标签提交；并发 409 刷新并保留列表错误提示；无权限显示拒绝卡片、不发队列请求。
+- `AppPoseView.vue`：提交体新增 `expectedUpdatedAt`（编辑本人标签必带）；满 5 票冻结标签与提交；显示 `voteState`（多数定稿/抄送/管理员终判/收集）；提交后更新本人 `updatedAt`/filled/状态；状态来自后端，前端不硬算众数。
+- `profilePermissions.ts` / `AppPermissionsView.vue`：一级权限现含“处理抄送标注”（`canHandleConfuse`）与“查看他人结果”（`canViewOthersResults`，2027-01-02 从二级上移；admin 默认开、annotator 默认关、超管固定开）；`AuthUser.permissions`、`poseClips.ts` DTO 同步新字段/新权限。
+- `AppShell.vue`：三业务栏目保留；有 `canHandleConfuse` 时在导航追加“抄送处理”，并挂载 `AssistantWidget`。
+- 验证：类型检查与 build 通过；无头 Edge 14 项通过；截图/JSON 结果位于运行时忽略目录 `runtime-data/verification-20270102/`；控制台 401 为登录页正常 `/api/auth/me` 探测、404 为既有 favicon 缺失，无页面异常。
+
+## 当前内容（历史流水，至 2027-01-01；当前增量见上）
 
 - `src/main.ts`：挂载 Pinia、Router、Element Plus（中文 locale）与全局样式；Pinia 先于 Router 安装，供路由守卫读取登录态
 - `src/router/index.ts`：公开路由 `/` → `LandingView`、`/login` → `LoginView`、`/scaffold` → `HomeView`，`/landing` 重定向到 `/`；内部路由 `/app` 使用同时含顶栏与 `RouterView` 的 `AppShell`，子路由为 `''`（内部首页）、`about`（了解项目）、`pose`（姿态标注 → `AppPoseView` 视频预览）、`audio`（音频标注 → 占位页）、`profile`（个人主页）、`profile/permissions`（权限总览）、`data/import`（CSV 切分计划）；`beforeEach` 首次需要时 `loadSession()`，未登录访问 `/app*` → `/login?redirect=...`，已登录访问 `/login` → 安全 redirect 或 `/app`；`afterEach` 更新标题
 - `src/authRedirect.ts`：`DEFAULT_AUTH_LANDING = '/app'`，`resolveAuthRedirect()` 只允许 `/app` 及子路径/查询/锚点，过滤外链、`//`、`/outside` 等开放跳转
 - `src/appSections.ts`：三个栏目（了解项目 / 姿态标注 / 音频标注）的唯一展示配置——标题、说明、路由、宠物插画变体、是否“即将开放”；姿态已开放实验切片预览（`upcoming:false`），音频仍为即将开放；顶栏与首页卡片共用
-- `src/profilePermissions.ts`（2027-01-01 权限分级）：权限展示配置按 `group` 分组——通用权限（本轮先不做，空组不渲染）、一级权限（`canLabel` 标注数据、`visionData` 可视化前端元数据，可由超管双开关控制普通管理员/标注员）、二级权限（`canViewProgress`、`canViewOthersResults`、`canImportSplit`，写死仅超管）；另含 `LEVEL2_EXTRA_CARDS` 展示项“数据资产”；只读配置，不发起请求
+- `src/profilePermissions.ts`：权限展示配置按 `group` 分组——通用权限（暂不做，空组不渲染）、一级权限（`canLabel` 标注数据、`visionData` 可视化前端元数据、`canHandleConfuse` 处理抄送标注、`canViewOthersResults` 查看他人结果，可由超管双开关控制普通管理员/标注员，超管固定）、二级权限（`canViewProgress`、`canImportSplit`，写死仅超管）；另含 `LEVEL2_EXTRA_CARDS` 展示项“数据资产”；只读配置，不发起请求
 - `src/dataAssets.ts`（2027-01-01）：数据资产接口 DTO（`DataAssetSegment` / `DataAssetSlice` / `DataAssetsResponse`），与 `GET /api/data-assets` 对齐
-- `src/components/DataAssetDonut.vue`（2027-01-01）：数据资产圆盘组件（纯 props、内联 SVG 圆环、中心总数、图例数量/占比、空态圆环；不引外部图表库）
+- `src/components/DataAssetDonut.vue`（2027-01-01）：数据资产圆盘组件（纯 props、内联 SVG 圆盘、中心总数、图例数量/占比、空态圆盘；不引外部图表库）数据资产圆盘组件（纯 props、内联 SVG 圆环、中心总数、图例数量/占比、空态圆环；不引外部图表库）
 - `src/videoImport.ts`：离线导入任务类型（`queued|processing|completed|failed`、进度等）与表单常量（秒数 1–10、默认 5、默认输出示例）
 - `src/splitPlan.ts`：CSV 切分计划前端类型（状态、计划文档、窗口、视频、剔除项、结果）；与 `/api/split-plans` 对齐，不包含切窗逻辑
-- `src/poseClips.ts`：姿态标注接口 DTO（`PoseClipGroup` / `PoseClipItem` / `PoseAnnotation` / `PoseAnnotationSaved` / `PoseClipsResponse`，含 `labels` 与每项 `annotation`）与体型中文名辅助；与 `/api/pose/clips`、`PUT /api/pose/clips/:videoId/annotation` 对齐，标签不硬编码、不持久化状态
+- `src/poseClips.ts`（2027-01-01 多标注员结果列；统一身份动态空列）：姿态标注接口 DTO（`PoseClipGroup` / `PoseClipItem` / `PoseAnnotation`（含 `slotNo`）/ `PoseOtherAnnotation` / `PoseAnnotationSaved`（含 `slotNo`）/ `PoseClipsResponse`）与体型中文名辅助；`PoseClipItem` 含 `annotation`（按 user_id 归属的本人结果）、`nextSlot`（未写过时窗口最小空列 1–5，满列/不可写为 null）、`filledSlots`、`otherAnnotations`（仅超管，含真实账号显示名）；与 `/api/pose/clips`、`PUT /api/pose/clips/:videoId/annotation`（body 可带 `slotNo`）对齐，标签不硬编码、不持久化状态；不按用户名区分 annotator 与 labeler
 - `src/profileActivity.ts`：个人主页月度标注活动数据类型（`ProfileActivity` / `ProfileActivityDay`），与 `GET /api/auth/me/activity` 返回对齐
 - `src/landingIntro.ts`：开场三幕纯时间轴——1.0s 两步走（两段 ease-in-out + 40ms 停顿）、8.2×→4.7×→1× 缩放（小桌面近景按 82% 视口宽自适应）、斜向弧线、黑边/HUD/文字/摄影师进度与缓动；仅做数值计算与同文档“已播放”标记，不访问 DOM
 - `src/components/LandingIntroOverlay.vue`：开场取景器遮罩——重黑边近黑墨绿机身、REC/时间码/4K·24FPS/电量/CAM 01/AF-C/EXIF HUD、对焦角标、圆形虚线对焦环、颗粒与玻璃反光；点击遮罩发出 skip
-- `src/components/AppShell.vue`：`/app` 内部页公共外壳——顶栏品牌（回 `/app`）、三栏目导航与高亮、当前用户头像/姓名/角色（链接到 `/app/profile`，2026-12-23 起顶栏不再放退出登录按钮）；移动端顶栏折为品牌/账号行 + 三栏目一行；不包含超管建号入口
+- `src/components/AppShell.vue`：`/app` 内部页公共外壳——顶栏品牌（回 `/app`）、三个业务栏目导航与高亮（有 `canHandleConfuse` 时追加抄送处理）、全局 AI 浮窗、当前用户头像/姓名/角色（链接到 `/app/profile`，2026-12-23 起顶栏不再放退出登录按钮）；移动端顶栏折为品牌/账号行 + 三栏目一行；不包含超管建号入口
 - `src/components/PetMascot.vue`：本地原创内联 SVG 宠物插画（`paw` / `dog` / `cat` 三个变体），用于欢迎区、三张选择卡片与占位页；不引外链图库
 - `src/components/ProfileActivityChart.vue`：通用月度标注活动折线图（纯 props）——SVG 折线/面积、每日刻度、今天金点、月累计/活跃天数摘要；无数据时仍画 0 基线并提示；供个人主页默认「账号概览」面板使用
 - `src/components/README.md`：组件目录说明与约定
 - `src/views/AppHomeView.vue`：内部首页（`/app`）——欢迎当前用户、宠物插画、“选择一个栏目”与三张选择卡片（了解项目 / 姿态标注 / 音频标注）；姿态卡不再显示“即将开放”，音频卡仍显示；无统计数字/假数据
-- `src/views/AppAboutView.vue`：了解项目页（`/app/about`）——复用可靠品牌定位，说明三个栏目与当前建设阶段（姿态已上线实验切片预览、正式标注待 CSV 切分流程后接入）；不展开旧 PRD 未落地的多人/审核/计件口径
-- `src/views/AppPoseView.vue`：**姿态标注页（`/app/pose`，2026-12-27 预览；2026-12-31 基础标注；2027-01-01 元数据显隐）**——进入读取 `/api/pose/clips`；切分方案选择器；三路 `<video>` 轮换预热（当前 + 后两段，静态首帧 poster 兜底）；上一段/下一段；加载/无数据/错误与重试；右侧面板顶部始终显示「隐藏元数据 / 展开元数据」按钮：超管或 `visionData=true` 可切换 `.clip-facts` 显隐（默认展开），`visionData=false` 时默认折叠、点击提示“暂无权限”；9 个姿态标签按钮与提交（标签清单由接口下发，`canLabel=false` 只读并提示）；提交成功后 260 ms 自动跳下一段、末段停留，面板显示本组已标注进度；他人已标注的窗口只读，看不到标签时显示“已被其他标注员标注”；无草稿/审核/多人聚合
+- `src/views/AppAboutView.vue`：了解项目页（`/app/about`）——说明三个业务栏目与当前阶段（姿态五人标注/抄送处理/审计/AI 问答已上线，音频建设中，AI 尚未接入知识库）
+- `src/views/AppPoseView.vue`：**姿态标注页（`/app/pose`，2026-12-27 预览；2026-12-31 基础标注；2027-01-01 元数据显隐与多标注员结果列）**——进入读取 `/api/pose/clips`；切分方案选择器；三路 `<video>` 轮换预热（当前 + 后两段，静态首帧 poster 兜底）；上一段/下一段；加载/无数据/错误与重试；右侧面板顶部始终显示「隐藏元数据 / 展开元数据」按钮：超管或 `visionData=true` 可切换 `.clip-facts` 显隐（默认展开），`visionData=false` 时默认折叠、点击提示“暂无权限”；9 个姿态标签按钮与提交：所有 `canLabel=true` 账号（annotator / admin / labeler_1..5 / super_admin）身份一致均可标注（普通管理员默认也可标注，受超管开关管理）；状态显示“我的标注：X · labeler_N / 尚未标注 · 本次写入 labeler_N（已填 x/5）/ 该窗口 5 个标注位已填满”；提交带当前 `nextSlot`，成功后 260 ms 自动跳下一段、末段停留，409（SLOT_LOCKED/WINDOW_FULL）刷新当前窗口占用状态并保留当前视频；超管展示 `otherAnnotations` 摘要；本组已标注按本人结果统计；无草稿/审核/多人平均聚合
 - `src/views/AppAnnotationView.vue`：**音频标注占位页**（当前仅 `/app/audio` 使用；姿态路由已改用 `AppPoseView`）——“即将开放”说明、宠物插画、`!canLabel` 提示与返回内部首页；不实现播放/标注；没有假开始/上传按钮
 - `src/views/AppProfileView.vue`：个人主页（`/app/profile`）——大号首字头像、显示名/角色、`username` 与 `userId`（不显示任何密码行）；下方为左侧「账号设置」侧栏 + 右侧面板：默认「账号概览」显示本月每日标注活动折线图（读取 `/api/auth/me/activity`，含加载/错误重试/无数据态），侧栏可切换修改密码、我的权限（链接到权限总览）、数据资产（2027-01-01：所有角色可见；超管打开时调用 `/api/data-assets` 并排展示姿态数据与音频数据两张圆盘，非超管只显示“暂无权限”锁定面板且不发请求）、隐私政策、退出登录（二级确认弹窗）、注销账号（二级确认面板；删除本人结果/计数/账号，`data` 保留）；各设置面板点击后才渲染
-- `src/views/AppPermissionsView.vue`（2027-01-01 权限分级）：权限总览与超管权限管理（`/app/profile/permissions`）——按一级权限（标注数据、可视化前端元数据）与二级权限（查看标注进度、查看他人结果、数据导入与切分、数据资产）分组；超管视角加载 `GET /api/roles/permissions`，一级权限卡片含左右两个无障碍开关分别控制普通管理员/标注员（`PATCH /api/roles/:roleCode/permissions`），二级权限仅显示“仅超级管理员”锁定卡片无开关、`canImportSplit` 超管仍可点击进入 `/app/data/import`；非超管视角只读展示自己的状态；通用权限空组不渲染；权限卡片悬停上浮/阴影/渐变光晕/状态微动效（`prefers-reduced-motion` 下关闭）
+- `src/views/AppPermissionsView.vue`：权限总览与超管权限管理（`/app/profile/permissions`）——按一级权限（标注数据、可视化前端元数据、处理抄送标注、查看他人结果）与二级权限（查看标注进度、数据导入与切分、数据资产）分组；超管视角加载 `GET /api/roles/permissions`，一级权限卡片含左右两个无障碍开关分别控制普通管理员/标注员（`PATCH /api/roles/:roleCode/permissions`），二级权限仅显示“仅超级管理员”锁定卡片无开关、`canImportSplit` 超管仍可点击进入 `/app/data/import`；非超管视角只读展示自己的状态；通用权限空组不渲染；权限卡片悬停上浮/阴影/渐变光晕/状态微动效（`prefers-reduced-motion` 下关闭）
 - `src/views/AppDataImportView.vue`：**CSV 切分计划页（`/app/data/import`，2026-12-28）**——仅 `canImportSplit` 可用；表单上传 CSV、填视频文件夹/输出文件夹、选 small/large（窗口固定 2 秒）；扫描完成后同页显示解析口径、视频清单、剔除统计/警告、保留窗口分页表；有警告需勾选确认；确认后页面显示 txt/`data_pose`/`data_video` 数量与输出目录；取消待审返回表单；刷新页面从服务端恢复当前待审/执行/最近结果；不渲染播放器/切片；不写文件/数据库；无权限显示提示
 - `src/views/LoginView.vue`：开发登录（`/login`）——沿用品牌绿/米色视觉，账号/密码、密码显示切换、记住账号（localStorage 只存账号）、忘记密码提示、空值校验、真实调用后端登录与错误提示；成功后清空密码并跳转安全目标或 `/app`，不再有同页“登录成功”身份卡；已登录访问由守卫直接带入 `/app`；接收改密/注销后的提示 query（`reason=password-changed|account-deleted`）
 - `src/views/LandingView.vue`：公开宠派智能科技品牌首屏（`/`）——保留原视觉、原创小狗/摄影师 SVG、星点粒子与暂停；2026-12-23 新增开场三幕动效：实测狗静止位置后以 CSS 变量/rAF 驱动同一场景连续缩放与位移、狗本地两步步态、黑边取景框、hero/顶栏/底部提示平稳升起、摄影师淡入、首尾交接与跳过/降级；顶部登录小按钮跳 `/login`（已登录时经守卫进 `/app`）；不接业务接口
@@ -100,6 +114,8 @@ pnpm --filter @nine-axis-label/web build
 CSV 切分计划验证记录（2026-12-28）：用真实第二张模拟表与临时 30 秒合成视频，**API 全流程测试 4 项 + 浏览器 CDP 检查 15 项 + 表单上传/取消检查 9 项全部通过**——登录后恢复待审计划、显示 15 个窗口与解析口径、点击确认后页面显示完成且 data_pose/data_video 各写入 15 行、输出目录只有 `labels_txt`/15 个 txt；表单上传真实 CSV 能进入新计划待审，取消后返回表单；无页面异常/console.error。截图与报告存 `D:\nine-axis-label-data\split-test-20261228`（`split-plan-review-1440.png`、`split-plan-completed-1440.png`、`split-plan-form-1440.png`、`split-plan-form-upload-review-1440.png` 等），测试写入的数据、计划目录和输出目录已清理，服务保持运行。第一张桌面模拟表在原路径已不存在，第一格式由自动化测试生成的同类 CSV 覆盖。
 
 姿态预览验证记录（2026-12-27）：`pnpm --filter @nine-axis-label/web typecheck`、根 `pnpm build` 通过（仅既有大 chunk 提示）；无头 Edge 三账号 E2E **72 项通过**——annotator / admin / super_admin 分别真实登录→点击顶栏「姿态标注」→选择器含 2 秒/小体型 89 段、3 秒/大体型 60 段、5 秒/小体型 36 段且默认 2 秒/小体型→37 号片段实际播放（`readyState=4`、`currentTime` 前进、原生 controls/muted/loop/autoplay）→下一段 38 号→切 5 秒组首段 1 号、3 秒组首段 126 号→切回 2 秒→移动端 390×844 无横向溢出；13 个媒体请求全部 206（`Range: bytes=0-`）；无 `file://`、无未捕获异常/console.error、无姿态接口 4xx/5xx；页面不出现“即将开放/无标注权限”占位。截图与报告：`D:\nine-axis-label-data\pose-preview-20261227\pose-preview-e2e-report.json`（6 张截图同目录，仓库外）。**本次未改 `data`/`data_video` schema，`data` 仍 0 行、`data_video` 185 行与文件未动；E2E 临时行已清理，序列重置回 185。**
+
+多标注员结果列验证记录（2027-01-01）：API 全量 **98 passed**（17 files；`annotations.test.ts` 12 项、`core-schema` 10 项、`auth` 9 项含 `labeler_1..5` 账号；补 `labeler_1..5_user_id` 后已复测）；列表“我的标注”按 `labeler_N_user_id = 当前 user_id` 判定，`labeler_2` 对首窗返回 `annotation=null / nextSlot=2 / filledSlots=1 / otherAnnotations=[]`；无头 Edge 用 `labeler_1` 登录 `/app/pose`：首窗 `videoId 129` 显示“尚未标注 · 本次写入 labeler_1（已填 0 / 5）”→ 选“站”提交 → 自动跳到第 2 段且进度 `1 / 89` → 返回第 1 段显示“我的标注：站 · labeler_1”；API 核对 `labeler_2` 对同一窗 `nextSlot=2/filledSlots=1/看不到 labeler_1 标签`，`superadmin` 的 `otherAnnotations` 含 `slotNo=1/label=站/labeler_1`；数据库 `annotation_result` 1 行 `labeler_1='站'` 其余列 NULL、`salary_counter(labeler_1)=1`；截图 `labeler_1-pose-before.png` / `labeler_1-pose-after.png` 存 `runtime-data/tmp/ui-verify/`（已忽略）。
 
 权限分级与数据资产验证记录（2027-01-01）：API 全量 **93 passed**（17 files）；`web typecheck` 与 `build` 通过（仅既有大 chunk 提示）；无头 Edge CDP 检查通过——超管 `/app/profile/permissions` 显示 4 个一级权限开关（标注数据/可视化前端元数据 × 普通管理员/标注员）与二级权限锁定卡片（查看标注进度、查看他人结果、数据导入与切分、数据资产），无通用权限分组；超管 `/app/profile` 数据资产面板显示姿态数据圆盘（227 段，2 秒 89/39.2%、3 秒 59/26.0%、4 秒 44/19.4%、5 秒 35/15.4%）与音频空态圆盘；关闭标注员 `visionData` 后标注员 `/app/pose` 元数据默认隐藏、点击“展开元数据”提示“暂无权限”，恢复后默认展开并可隐藏/展开；标注员权限页 0 开关只读、数据资产点开显示“暂无权限”；无未捕获异常。截图（`superadmin-permissions.png`、`superadmin-data-assets.png`、`annotator-data-assets-locked.png`、`annotator-pose-no-permission.png`、`annotator-pose-expanded.png`）存 `runtime-data/tmp/ui-verify/`（已忽略，不入库）。
 

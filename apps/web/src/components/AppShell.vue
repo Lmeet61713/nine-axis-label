@@ -1,19 +1,21 @@
 <!--
   模块：内部页公共外壳（T05 内部首页与登录跳转 + 个人主页第一版）
-  职责：为 /app 内部路由提供顶栏（品牌、三栏目导航、当前账号/个人主页入口）和 RouterView 内容区。
-  边界：只负责内部页布局与账号入口；退出登录、修改密码、注销账号在个人主页视图；鉴权守卫在 router/index.ts，业务内容由子路由视图实现；不包含超管建号界面。
-  关联：appSections.ts、router/index.ts、stores/auth.ts、views/AppProfileView.vue；内部首页方案（2026-12-22）、个人主页第一版（2026-12-23）。
+  职责：为 /app 提供顶栏（品牌、三个栏目导航、有权限时的抄送处理入口、账号入口）、RouterView 内容区和全局 AI 问答浮窗。
+  边界：只负责内部页布局与入口；抄送处理页本身再校验权限与后端校验；公开首页/登录页不挂载问答浮窗；业务内容由子路由视图实现。
+  关联：appSections.ts、router/index.ts、stores/auth.ts、components/AssistantWidget.vue、views/AppReviewView.vue；ADR-0022、ADR-0024。
 -->
 <script setup lang="ts">
 import { computed } from 'vue'
 import { RouterLink, RouterView, useRoute } from 'vue-router'
 import { APP_SECTIONS } from '../appSections'
 import { useAuthStore } from '../stores/auth'
+import AssistantWidget from './AssistantWidget.vue'
 
 const route = useRoute()
 const auth = useAuthStore()
 
 const avatarText = computed(() => auth.user?.displayName.trim().slice(0, 1) || '宠')
+const canHandleConfuse = computed(() => auth.user?.permissions.canHandleConfuse === true)
 
 function isSectionActive(path: string): boolean {
   return route.path === path || route.path.startsWith(`${path}/`)
@@ -68,6 +70,15 @@ function isSectionActive(path: string): boolean {
           >
             {{ section.title }}
           </RouterLink>
+          <RouterLink
+            v-if="canHandleConfuse"
+            to="/app/review"
+            class="app-nav-link"
+            :class="{ 'is-active': isSectionActive('/app/review') }"
+            :aria-current="isSectionActive('/app/review') ? 'page' : undefined"
+          >
+            抄送处理
+          </RouterLink>
         </nav>
 
         <RouterLink to="/app/profile" class="account-chip" aria-label="进入个人主页">
@@ -83,6 +94,8 @@ function isSectionActive(path: string): boolean {
     <main class="app-main">
       <RouterView />
     </main>
+
+    <AssistantWidget />
   </div>
 </template>
 

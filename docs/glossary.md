@@ -43,6 +43,24 @@
 | 数据锁体系（v2.6） | `cluster_lock`（集群级独占写锁）/ `lock`（长业务锁）/ PostgreSQL `SELECT ... FOR UPDATE`（提交短事务行锁） | 三层锁分工：① **集群级独占写锁**（v2.6 新设计）：同一时间一个集群仅一个标注员能持锁（`status = held`），租约 10 分钟，到期自动释放；用户注销/离职时锁立即释放，标注中集群进优先预加载池；② **长业务锁**：仅用于结果封存、状态流转等串行化环节；③ **提交短事务行锁**：仅在毫秒级 PostgreSQL 事务内锁定 segment 计数/状态行。**播放、编辑与自动保存期间不持有长锁**；分段提交仍用短事务行锁保证计数原子性；**v2.6 废弃 claim 机制** | v2.6 重写（替代 v2.5 的 claim 并行设计）；出处 ON-12、ON-31/32、§5.12、§6.2、§7.3 |
 | 分级决策升级链（v2.6 重写，v2.7 调角色） | decision_escalation / ≥3 种标签结果 | 触发条件：**同一分段 5 人提交中 ≥3 种不同标签结果** → 交管理员初审（需 `can_review`；超管可直接处理/绕过）；判定升级 → 随机抽 **3 名有投票权限的管理员互盲投票**（`can_vote` 由超管赋权）；**3 人结果全不一致**才升级超级管理员终审；24 小时超时按弃权处理 | v2.6 重写；v2.7 取消 reviewer；状态 `pending_admin_review`；出处 ON-24、§5.8 |
 
+## 2027-01-02 当前实现术语（ADR-0021~0025）
+
+| 术语 | 英文 / 字段名 | 当前定义 |
+|---|---|---|
+| 五人标注 / 五票 | `labeler_1..5`、`labeler_N_user_id` | 每个姿态窗口最多五个**不同账号**各占一列各投一票；任何 `can_label` 账号均可标注；首次占空列计入 `salary_counter`，同账号改标签不重复计数；满五票后不能再改。 |
+| 最高众数 | mode | 五票中某个标签出现的最高次数。满五票且最高众数 ≥3 → 多数定稿，最终标签即该多数标签；≤2 → 触发抄送。平票或无多数不会自动定稿。 |
+| 抄送 | `annotation_result.is_confuse`、`confuse_at` | 满五票且最高众数 ≤2 时由第 5 票写入 `is_confuse=true` 并进入管理员待处理队列；已处理通过管理员终判行是否存在推导，不改写该旗标。 |
+| 管理员终判 | `admin_annotation_result`、`adminAnnotation` | 具备 `canHandleConfuse` 的账号对已抄送案件提交的独立最终标签；写入共享表（`label_type=0` 姿态，`1` 音频预留，默认 0；`source_id` 为来源窗口/区间 ID 的字符串形式）。不改五票、不写第六列、不计件、不是第六票；同一来源同一类型唯一，当前无改判接口。 |
+| `canHandleConfuse` | `role.can_handle_confuse` / `permissions.canHandleConfuse` | 一级权限，控制抄送处理页 `/app/review` 与 `/api/admin/annotations`；迁移后普通管理员/超管默认开、标注员默认关，超管自身固定开且可通过权限页开关 admin/annotator。音频未来共用该权限。 |
+| 查看他人结果 | `role.can_view_others_results` / `permissions.canViewOthersResults` | 一级可配置权限（ADR-0025）：开启时姿态页 `otherAnnotations` 返回其他槽位的标签和标注人显示名；普通管理员默认开、标注员默认关、超管固定开。只影响查看，不授予改票/终判；关闭时仍可看到占用数、票数状态、最终标签与本人结果。 |
+| 满票冻结与乐观更新时间 | `labeler_N_at`、`labeler_N_updated_at`、`expectedUpdatedAt` | 满五票后改标签返回 409 `WINDOW_FROZEN`；同标签重试幂等。未满五时改本人已有标签必须带当前 `labeler_N_updated_at` 作为 `expectedUpdatedAt`，不符返回 409 `ANNOTATION_OUT_OF_DATE`。`labeler_N_at` 是不可变首次完成时间（活动统计口径），`updated_at` 是最近修改时间（仅乐观 token）。 |
+| 共享只增审计 | `audit_log` | 单张全库共享审计表，记录标注结果（含已提交标注）与管理员终判的 INSERT/UPDATE/DELETE 前后值（`entity_type`、`entity_id`、`action`、`old_row`、`new_row`、`actor_user_id`、`db_user`、`changed_at`）。数据库触发器在请求事务内写 actor；应用无改删接口，触发器阻止 UPDATE/DELETE/TRUNCATE；数据库 owner/超级用户仍可绕过。应用/代理日志与备份不是这张审计表。 |
+| 单实例锁 | `db/instanceLock.ts` | `server.ts` 在监听前用独立 PostgreSQL 连接获取 session advisory lock；仅一个 API 实例可运行，第二个实例拒绝启动，连接丢失退出。计划创建/确认/取消等在本进程内另用生命周期互斥。不代表多实例高可用。 |
+| 逐窗 staging / 执行清单 | `execution-manifest.json`、staging 进度标记、`RECOVERY_PENDING` | CSV 切分按窗口把 txt/clips/posters 写入输出根外的 staging 并记录三份哈希；重启可续切/续发布。最终文件以同卷硬链接发布并逐文件校验后，才用一个数据库事务写 `data_video`/`data_pose`；DB 全有/全无/部分或不明按三态对账，部分或不明或清单损坏时保留现场并阻塞，不猜删。 |
+| AI 问答浮窗 | `AssistantWidget.vue`、`POST /api/assistant/ask` | 内部页 `/app` 右下角的全局单轮问答入口；仅 active 登录可用、每用户每分钟 10 次、20 秒超时；服务端调用外部 OpenAI 兼容模型（当前配置默认 DeepSeek `deepseek-flash`，密钥仅本地环境变量）。关闭即清空，不保存历史、不写业务数据、不返回引用/来源。**没有知识库、向量库、Markdown 入库或 RAG**；未配置密钥返回 503。 |
+| RAG（仍未实现） | — | 计划中的受管知识条目、检索、出处与拒答能力；当前仅有通用模型问答浮窗，不得对外称已具备知识库问答。 |
+
 ## 口径冲突说明
 
-本文档仅为术语与字段口径速查。任何术语定义、参数默认值或状态机命名与《PRD_视频标注管理系统_核心功能模块方案_v2.7》不一致时，**一律以 PRD v2.7 为准**；M0 需求冻结（2026-12-17）的参数仍有效，2026-12-20 用户决定（三角色、入待训练池才计件、计件=计数器）见 ADR-0007。
+本文档仅为术语与字段口径速查。上表为 2027-01-02 当前实现口径，与旧版《PRD_视频标注管理系统_核心功能模块方案_v2.7》中多人标注/审核/计件/集群等旧术语冲突时，以当前 ADR-0008、ADR-0021~0025 与 [数据模型对齐.md](数据模型对齐.md) 为准；旧术语保留在上表作历史参考。2026-12-20 用户决定（三角色、入待训练池才计件、计件=计数器）见 ADR-0007。
+

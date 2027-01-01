@@ -72,7 +72,9 @@ describe('五表最小核心模型', () => {
       ORDER BY tablename
     `
     expect(rows.map((row) => row.tablename)).toEqual([
+      'admin_annotation_result',
       'annotation_result',
+      'audit_log',
       'data_pose',
       'data_video',
       'role',
@@ -81,7 +83,7 @@ describe('五表最小核心模型', () => {
     ])
   })
 
-  it('role 种子与权限矩阵正确（二级权限仅超管，vision_data 默认开启）', async () => {
+  it('role 种子与权限矩阵正确（查看他人结果为一级权限且管理员默认开启，其余二级权限仅超管，vision_data 默认开启）', async () => {
     const roles = await prisma.role.findMany({ orderBy: { roleId: 'asc' } })
     expect(roles).toEqual([
       {
@@ -93,16 +95,18 @@ describe('五表最小核心模型', () => {
         canViewOthersResults: false,
         canImportSplit: false,
         visionData: true,
+        canHandleConfuse: false,
       },
       {
         roleId: 2,
         roleCode: 'admin',
         roleName: '管理员',
-        canLabel: false,
+        canLabel: true,
         canViewProgress: false,
-        canViewOthersResults: false,
+        canViewOthersResults: true,
         canImportSplit: false,
         visionData: true,
+        canHandleConfuse: true,
       },
       {
         roleId: 3,
@@ -113,8 +117,51 @@ describe('五表最小核心模型', () => {
         canViewOthersResults: true,
         canImportSplit: true,
         visionData: true,
+        canHandleConfuse: true,
       },
     ])
+  })
+
+  it('annotation_result 已扩展 labeler_1..5 结果列与时间列，旧 label/annotator_id 可空且 data_id 仍唯一', async () => {
+    const columns = await prisma.$queryRaw<Array<{ column_name: string; is_nullable: string }>>`
+      SELECT column_name, is_nullable FROM information_schema.columns
+      WHERE table_schema = 'public' AND table_name = 'annotation_result'
+      ORDER BY ordinal_position
+    `
+    const byName = new Map(columns.map((column) => [column.column_name, column.is_nullable]))
+    for (const name of [
+      'labeler_1',
+      'labeler_2',
+      'labeler_3',
+      'labeler_4',
+      'labeler_5',
+      'labeler_1_at',
+      'labeler_2_at',
+      'labeler_3_at',
+      'labeler_4_at',
+      'labeler_5_at',
+      'labeler_1_user_id',
+      'labeler_2_user_id',
+      'labeler_3_user_id',
+      'labeler_4_user_id',
+      'labeler_5_user_id',
+      'confuse_at',
+      'labeler_1_updated_at',
+      'labeler_2_updated_at',
+      'labeler_3_updated_at',
+      'labeler_4_updated_at',
+      'labeler_5_updated_at',
+    ]) {
+      expect(byName.get(name)).toBe('YES')
+    }
+    expect(byName.get('is_confuse')).toBe('NO')
+    expect(byName.get('annotator_id')).toBe('YES')
+    expect(byName.get('label')).toBe('YES')
+    const uniqueIndexes = await prisma.$queryRaw<Array<{ indexname: string }>>`
+      SELECT indexname FROM pg_indexes
+      WHERE schemaname = 'public' AND tablename = 'annotation_result' AND indexdef LIKE 'CREATE UNIQUE INDEX%'
+    `
+    expect(uniqueIndexes.map((row) => row.indexname)).toContain('annotation_result_data_id_key')
   })
 
   it('用户名大小写不敏感唯一：第二个仅大小写不同的用户被拒绝并整体回滚', async () => {

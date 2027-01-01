@@ -1,6 +1,6 @@
 /**
  * 模块：开发期登录、会话与个人账户路由（T04 + 个人主页第一版）
- * 职责：登录/退出/me；当前用户本月每日标注活动统计；超管列出与创建账号；当前用户修改密码、注销账号（开发期直接删除本人结果、计数与账号）。
+ * 职责：登录/退出/me；当前用户本月每日标注活动统计；超管列出与创建账号；当前用户修改密码、注销账号（开发期；冻结五人票或处理过管理员终判的账号拒绝注销以防清空证据）。
  * 边界：只做账号密码校验、签名 Cookie 会话、超管建号与开发期自助账户操作；不做短信、自助注册、限流、会话表/全局吊销；不返回 passwordHash。
  * 关联：user / role / annotation_result / salary_counter；apps/api/src/auth/*；开发登录方案（2026-12-22）、个人主页第一版（2026-12-23）。
  */
@@ -8,7 +8,10 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import { z } from 'zod'
 import { hashPassword, verifyPassword } from '../auth/password.ts'
 import { getMonthlyActivity } from '../auth/activity.ts'
+import { FULL_FIVE_LABELS_WHERE } from '../auth/annotationState.ts'
+import { slotClearData, slotUserWhere, userSlotsWhere, type LabelerSlot } from '../auth/labelerSlot.ts'
 import { findSessionUser } from '../auth/require-user.ts'
+import { setAuditActor } from '../db/audit.ts'
 import {
   clearSessionCookie,
   createSessionCookie,
@@ -45,6 +48,7 @@ type RoleSummary = {
   canViewOthersResults: boolean
   canImportSplit: boolean
   visionData: boolean
+  canHandleConfuse: boolean
 }
 
 type UserWithRole = {
@@ -67,7 +71,18 @@ function publicUser(user: UserWithRole) {
       canViewOthersResults: user.role.canViewOthersResults,
       canImportSplit: user.role.canImportSplit,
       visionData: user.role.visionData,
+      canHandleConfuse: user.role.canHandleConfuse,
     },
+  }
+}
+
+class AccountDeleteBlockedError extends Error {
+  code: 'ACCOUNT_HAS_FROZEN_VOTES' | 'ACCOUNT_HAS_ADMIN_DECISIONS'
+
+  constructor(code: AccountDeleteBlockedError['code'], message: string) {
+    super(message)
+    this.name = 'AccountDeleteBlockedError'
+    this.code = code
   }
 }
 
@@ -146,13 +161,61 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
   app.delete('/api/auth/me', async (request, reply) => {
     const user = await findSessionUser(request)
     if (!user) return reply.code(401).send({ error: 'UNAUTHENTICATED', message: '未登录或登录已过期' })
-    // 开发期简化：硬删除本人账号及其标注结果、计数；data 是公共待标/已标素材，不随用户行一起删除。
-    // 先删引用 user 的两类记录，再删 user，避免 RESTRICT 外键阻止；整个操作同一事务。
-    await prisma.$transaction(async (tx) => {
-      await tx.annotationResult.deleteMany({ where: { annotatorId: user.userId } })
-      await tx.salaryCounter.deleteMany({ where: { userId: user.userId } })
-      await tx.user.delete({ where: { userId: user.userId } })
-    })
+    // 开发期简化：硬删除本人账号及其未冻结标注、计数；data 是公共待标/已标素材，不随用户行一起删除。
+    // 已满 5 票的冻结结果、自己处理过的管理员终判是证据，不能因注销被清空/破坏，直接 409。
+    // 宽表结果按 user_id 清空本人占用的列（不删整行，保留其他人结果）；纯旧 annotator_id 行沿用删除逻辑。
+    try {
+      await prisma.$transaction(async (tx) => {
+        const frozen = await tx.annotationResult.findFirst({
+          where: { AND: [userSlotsWhere(user.userId), FULL_FIVE_LABELS_WHERE] },
+          select: { dataId: true },
+        })
+        if (frozen) {
+          throw new AccountDeleteBlockedError(
+            'ACCOUNT_HAS_FROZEN_VOTES',
+            '该账号存在已满 5 票的冻结标注，不能清空证据；请联系超级管理员处理',
+          )
+        }
+        const handled = await tx.adminAnnotationResult.findFirst({
+          where: { handledByUserId: user.userId },
+          select: { adminResultId: true },
+        })
+        if (handled) {
+          throw new AccountDeleteBlockedError(
+            'ACCOUNT_HAS_ADMIN_DECISIONS',
+            '该账号处理过抄送终判，不能删除账号；请联系超级管理员处理',
+          )
+        }
+        await setAuditActor(tx, user.userId)
+        for (const slot of [1, 2, 3, 4, 5] as LabelerSlot[]) {
+          await tx.annotationResult.updateMany({
+            where: slotUserWhere(slot, user.userId),
+            data: slotClearData(slot),
+          })
+        }
+        await tx.annotationResult.deleteMany({
+          where: {
+            annotatorId: user.userId,
+            labeler1: null,
+            labeler2: null,
+            labeler3: null,
+            labeler4: null,
+            labeler5: null,
+          },
+        })
+        await tx.annotationResult.updateMany({
+          where: { annotatorId: user.userId },
+          data: { annotatorId: null, label: null },
+        })
+        await tx.salaryCounter.deleteMany({ where: { userId: user.userId } })
+        await tx.user.delete({ where: { userId: user.userId } })
+      })
+    } catch (error) {
+      if (error instanceof AccountDeleteBlockedError) {
+        return reply.code(409).send({ error: error.code, message: error.message })
+      }
+      throw error
+    }
     reply.header('Set-Cookie', clearSessionCookie())
     return { ok: true }
   })

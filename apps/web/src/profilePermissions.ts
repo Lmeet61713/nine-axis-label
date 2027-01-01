@@ -1,5 +1,5 @@
 /**
- * 模块：个人主页与权限总览的权限配置（权限分级 · 2026-12-31）
+ * 模块：个人主页与权限总览的权限配置（权限分级 · 2026-12-31；查看他人结果调整为一级权限 · 2027-01-02）
  * 职责：集中维护 role 表权限位的中文名、备注与分组（通用/一级/二级），供个人主页摘要、权限总览与超管权限开关使用。
  * 边界：不修改 role/user 权限位，不发起请求；真正的访问控制由后端按权限位校验。
  * 关联：apps/api/prisma/schema.prisma（role）、stores/auth.ts、views/AppProfileView.vue、views/AppPermissionsView.vue、route roles.ts。
@@ -37,16 +37,22 @@ export const PROFILE_PERMISSIONS: readonly PermissionInfo[] = [
     description: '控制标注页“当前片段”元数据的隐藏与展开；普通管理员与标注员默认开启，超管可关闭。关闭后对应角色默认看不到元数据，点击按钮会提示暂无权限。',
   },
   {
+    key: 'canHandleConfuse',
+    group: 'level1',
+    title: '处理抄送标注',
+    description: '查看并处理五票无多数被抄送的冲突案件，提交普通管理员终判；普通管理员默认开启，普通标注员默认关闭，超级管理员始终可用且不可被修改。',
+  },
+  {
+    key: 'canViewOthersResults',
+    group: 'level1',
+    title: '查看他人结果',
+    description: '查看其他标注员在每个窗口留下的标签和账号显示名；普通管理员默认开启，普通标注员默认关闭，超级管理员始终可用且不可被修改。',
+  },
+  {
     key: 'canViewProgress',
     group: 'level2',
     title: '查看标注进度',
     description: '查看标注员的进度统计；二级权限，固定仅超级管理员可用。',
-  },
-  {
-    key: 'canViewOthersResults',
-    group: 'level2',
-    title: '查看他人结果',
-    description: '查看其他用户标注的结果内容；二级权限，固定仅超级管理员可用。',
   },
   {
     key: 'canImportSplit',

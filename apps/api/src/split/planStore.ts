@@ -1,7 +1,7 @@
 /**
  * 模块：切分计划文件存储、哈希与路径校验（CSV 切分计划 · 2026-12-28）
- * 职责：读写 split-plans/<planId>/ 下的 plan.json、state.json、windows.jsonl 与源 CSV 快照；计算计划哈希；校验视频/输出目录。
- * 边界：只操作服务端计划目录与路径检查；不写数据库、不渲染 txt、不执行切分；输出目录最终只承载 txt。
+ * 职责：读写 split-plans/<planId>/ 下的 plan.json、state.json、windows.jsonl、执行 manifest 与源 CSV 快照；计算计划哈希；校验视频/输出目录。
+ * 边界：只操作服务端计划目录与路径检查；不写数据库、不执行切分；输出组最终承载 txt/clips/posters，由 groups/executor 维护。
  * 关联：split/types.ts、split/planRunner.ts、split/executor.ts、routes/split-plans.ts。
  */
 import { createHash, randomBytes } from 'node:crypto'
@@ -61,7 +61,7 @@ export async function ensurePlanDirectory(planId: string): Promise<string> {
   return directory
 }
 
-async function atomicWriteText(filePath: string, text: string): Promise<void> {
+export async function atomicWriteText(filePath: string, text: string): Promise<void> {
   const temporary = `${filePath}.tmp-${process.pid}-${Date.now().toString(36)}-${randomBytes(3).toString('hex')}`
   await writeFile(temporary, text, 'utf8')
   try {

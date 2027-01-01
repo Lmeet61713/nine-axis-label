@@ -1,18 +1,18 @@
 /**
  * 模块：角色权限管理路由（权限分级 · 2026-12-31）
- * 职责：仅 super_admin 可列出三角色权限矩阵，并修改 admin / annotator 的一级权限（canLabel、visionData）；二级权限（查看进度、查看他人结果、导入切分）只读不可改，super_admin 自身锁定不可改。
+ * 职责：仅 super_admin 可列出三角色权限矩阵，并修改 admin / annotator 的一级权限（canLabel、visionData、canHandleConfuse、canViewOthersResults）；二级权限（查看进度、导入切分）只读不可改，super_admin 自身锁定不可改。
  * 边界：只读写 role 表权限列；不增删角色/用户，不改 user 或业务表；权限变更后由各接口读取最新 role 行即时生效。
- * 关联：auth/require-user.ts、routes/auth.ts、prisma/schema.prisma（Role）、docs/adr/ADR-0016、docs/数据模型对齐.md。
+ * 关联：auth/require-user.ts、routes/auth.ts、prisma/schema.prisma（Role）、docs/adr/ADR-0016、ADR-0025、docs/数据模型对齐.md。
  */
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import { findSessionUser } from '../auth/require-user.ts'
 import { prisma } from '../db/prisma.ts'
 
 /** 一级权限：允许超管分别开关给普通管理员 / 标注员。 */
-const EDITABLE_KEYS = ['canLabel', 'visionData'] as const
+const EDITABLE_KEYS = ['canLabel', 'visionData', 'canHandleConfuse', 'canViewOthersResults'] as const
 type EditableKey = (typeof EDITABLE_KEYS)[number]
 /** 二级权限：写死仅超管，接口拒绝修改。 */
-const READONLY_KEYS = new Set<string>(['canViewProgress', 'canViewOthersResults', 'canImportSplit'])
+const READONLY_KEYS = new Set<string>(['canViewProgress', 'canImportSplit'])
 const TARGET_ROLES = new Set<string>(['admin', 'annotator'])
 
 type RoleRow = {
@@ -23,6 +23,7 @@ type RoleRow = {
   canViewOthersResults: boolean
   canImportSplit: boolean
   visionData: boolean
+  canHandleConfuse: boolean
 }
 
 function serializeRole(role: RoleRow) {
@@ -35,6 +36,7 @@ function serializeRole(role: RoleRow) {
       canViewOthersResults: role.canViewOthersResults,
       canImportSplit: role.canImportSplit,
       visionData: role.visionData,
+      canHandleConfuse: role.canHandleConfuse,
     },
   }
 }

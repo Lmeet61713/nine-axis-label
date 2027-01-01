@@ -1,6 +1,6 @@
 // 模块：Prisma schema（五表最小核心模型 + 离线切片表）
 // 职责：定义 role / user / data_pose / annotation_result / salary_counter 五张核心表、离线切分结果表 data_video 与用户状态枚举。
-// 边界：data_video 只记录切片元数据（自增主键、raw_video、起止秒数、file_path、url、pet_size、segment_seconds）；不含登录会话、审计、集群、5 人标注、审核、返工、金额薪资等后续扩展表。
+// 边界：data_video 只记录切片元数据；annotation_result 五人列 + user_id 追责；2027-01-02 新增五人抄送、管理员终判（admin_annotation_result）与共享审计（audit_log），不含音频表、返工、金额薪资等后续扩展表。
 // 关联：docs/数据模型对齐.md、docs/adr/ADR-0008-首期五表最小核心模型.md、docs/adr/ADR-0009-离线视频切分data_video表.md；旧 T03b-1 六表方案已作废。
 
 generator client {
@@ -25,9 +25,11 @@ model Role {
   roleName             String  @map("role_name") @db.VarChar(32)
   canLabel             Boolean @default(false) @map("can_label")
   canViewProgress      Boolean @default(false) @map("can_view_progress")
+  /// 一级可开关：普通管理员默认开启、标注员默认关闭、超级管理员固定开启（ADR-0025）。
   canViewOthersResults Boolean @default(false) @map("can_view_others_results")
   canImportSplit       Boolean @default(false) @map("can_import_split")
   visionData           Boolean @default(true) @map("vision_data")
+  canHandleConfuse     Boolean @default(false) @map("can_handle_confuse")
 
   users User[]
 
@@ -47,6 +49,7 @@ model User {
   role              Role               @relation(fields: [roleId], references: [roleId], onDelete: Restrict)
   annotationResults AnnotationResult[]
   salaryCounter     SalaryCounter?
+  adminAnnotationResults AdminAnnotationResult[]
 
   @@index([roleId])
   @@index([status])
@@ -71,16 +74,76 @@ model DataPose {
 model AnnotationResult {
   resultId    String   @id @default(dbgenerated("gen_random_uuid()")) @map("result_id") @db.Uuid
   dataId      String   @unique @map("data_id") @db.VarChar(64)
-  annotatorId String   @map("annotator_id") @db.Uuid
-  label       String   @db.VarChar(100)
+  annotatorId String?  @map("annotator_id") @db.Uuid
+  label       String?  @db.VarChar(100)
   annotatedAt DateTime @default(now()) @map("annotated_at") @db.Timestamptz(6)
+  labeler1    String?  @map("labeler_1") @db.VarChar(100)
+  labeler2    String?  @map("labeler_2") @db.VarChar(100)
+  labeler3    String?  @map("labeler_3") @db.VarChar(100)
+  labeler4    String?  @map("labeler_4") @db.VarChar(100)
+  labeler5    String?  @map("labeler_5") @db.VarChar(100)
+  labeler1At  DateTime? @map("labeler_1_at") @db.Timestamptz(6)
+  labeler2At  DateTime? @map("labeler_2_at") @db.Timestamptz(6)
+  labeler3At  DateTime? @map("labeler_3_at") @db.Timestamptz(6)
+  labeler4At  DateTime? @map("labeler_4_at") @db.Timestamptz(6)
+  labeler5At  DateTime? @map("labeler_5_at") @db.Timestamptz(6)
+  labeler1UserId String? @map("labeler_1_user_id") @db.Uuid
+  labeler2UserId String? @map("labeler_2_user_id") @db.Uuid
+  labeler3UserId String? @map("labeler_3_user_id") @db.Uuid
+  labeler4UserId String? @map("labeler_4_user_id") @db.Uuid
+  labeler5UserId String? @map("labeler_5_user_id") @db.Uuid
+  isConfuse       Boolean @default(false) @map("is_confuse")
+  confuseAt       DateTime? @map("confuse_at") @db.Timestamptz(6)
+  labeler1UpdatedAt DateTime? @map("labeler_1_updated_at") @db.Timestamptz(6)
+  labeler2UpdatedAt DateTime? @map("labeler_2_updated_at") @db.Timestamptz(6)
+  labeler3UpdatedAt DateTime? @map("labeler_3_updated_at") @db.Timestamptz(6)
+  labeler4UpdatedAt DateTime? @map("labeler_4_updated_at") @db.Timestamptz(6)
+  labeler5UpdatedAt DateTime? @map("labeler_5_updated_at") @db.Timestamptz(6)
 
   data      DataPose @relation(fields: [dataId], references: [txtId], onDelete: Restrict)
-  annotator User @relation(fields: [annotatorId], references: [userId], onDelete: Restrict)
+  annotator User?    @relation(fields: [annotatorId], references: [userId], onDelete: Restrict)
 
   @@index([annotatorId])
   @@index([annotatedAt])
+  @@index([labeler1UserId])
+  @@index([labeler2UserId])
+  @@index([labeler3UserId])
+  @@index([labeler4UserId])
+  @@index([labeler5UserId])
   @@map("annotation_result")
+}
+
+model AdminAnnotationResult {
+  adminResultId  String   @id @default(dbgenerated("gen_random_uuid()")) @map("admin_result_id") @db.Uuid
+  labelType      Int      @default(0) @map("label_type") @db.SmallInt
+  sourceId       String   @map("source_id") @db.Text
+  finalLabel     String   @map("final_label") @db.VarChar(100)
+  handledByUserId String  @map("handled_by_user_id") @db.Uuid
+  handledAt      DateTime @default(now()) @map("handled_at") @db.Timestamptz(6)
+
+  handledBy User @relation(fields: [handledByUserId], references: [userId], onDelete: Restrict)
+
+  @@unique([labelType, sourceId])
+  @@index([handledByUserId])
+  @@index([handledAt])
+  @@map("admin_annotation_result")
+}
+
+/// 共享只增审计（数据库触发器写；应用不提供改删）
+model AuditLog {
+  auditId     BigInt   @id @default(autoincrement()) @map("audit_id")
+  entityType  String   @map("entity_type") @db.VarChar(64)
+  entityId    String   @map("entity_id") @db.Text
+  action      String   @db.VarChar(16)
+  oldRow      Json?    @map("old_row") @db.JsonB
+  newRow      Json?    @map("new_row") @db.JsonB
+  actorUserId String?  @map("actor_user_id") @db.Uuid
+  dbUser      String   @default(dbgenerated("current_user::text")) @map("db_user") @db.Text
+  changedAt   DateTime @default(dbgenerated("clock_timestamp()")) @map("changed_at") @db.Timestamptz(6)
+
+  @@index([entityType, entityId, changedAt])
+  @@index([changedAt])
+  @@map("audit_log")
 }
 
 model SalaryCounter {

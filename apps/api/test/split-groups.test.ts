@@ -15,10 +15,12 @@ import {
   isContiguous,
   matchesGroupPrefix,
   parseSourceFilename,
+  readGroupSnapshot,
   rebuildRegistryText,
   type GroupWindow,
 } from '../src/split/groups.ts'
 import { SplitPlanError } from '../src/split/types.ts'
+import { formatCst } from '../src/split/time.ts'
 
 const roots: string[] = []
 
@@ -28,13 +30,17 @@ async function tempRoot(): Promise<string> {
   return root
 }
 
-function window(winId: number, startSec: number): GroupWindow {
+function window(winId: number, startSec: number, durationSec = 2): GroupWindow {
   return {
     winId,
     startMs: Date.UTC(2026, 11, 28, 4, 30, startSec),
-    endMs: Date.UTC(2026, 11, 28, 4, 30, startSec + 2),
+    endMs: Date.UTC(2026, 11, 28, 4, 30, startSec + durationSec),
     file: `win_${String(winId).padStart(6, '0')}.txt`,
   }
+}
+
+function span(startSec: number, durationSec = 2, winId = 0): GroupWindow {
+  return window(winId, startSec, durationSec)
 }
 
 describe('parseSourceFilename', () => {
@@ -97,6 +103,22 @@ describe('diffWindows', () => {
     const planned = [{ startMs: 0, endMs: 2000 }]
     expect(diffWindows(planned, [])).toMatchObject({ newCount: 1 })
   })
+
+  it('3 秒窗用真实 endMs 判断重叠：旧实现按 2 秒会漏掉 [3,6) 与 [5,8) 的交叠', () => {
+    const existing = [window(0, 5, 3), window(1, 8, 3)]
+    const planned = [span(3, 3), span(6, 3), span(9, 3)]
+    const diff = diffWindows(planned, existing)
+    expect([...diff.skip].sort()).toEqual([0, 1, 2])
+    expect(diff.newCount).toBe(0)
+  })
+
+  it('3 秒窗只跳过真正相交的窗口，不把相邻起始误判为重复', () => {
+    const existing = [span(5, 3, 0)]
+    const planned = [span(0, 3), span(3, 2), span(5, 3), span(8, 3), span(11, 3)]
+    const diff = diffWindows(planned, existing)
+    expect([...diff.skip].sort()).toEqual([2])
+    expect(diff.newCount).toBe(4)
+  })
 })
 
 describe('受管输出根与注册表', () => {
@@ -130,6 +152,54 @@ describe('受管输出根与注册表', () => {
     expect(start).toBeGreaterThan(0)
     const text = await rebuildRegistryText(root, start)
     expect(text).toContain('qiqi_small|qiqi|small|1|win_000000|2026-12-28 12:30:26.000')
+  })
+})
+
+describe('组快照产物完整性与基线忽略', () => {
+  async function writeWindowFiles(root: string, winId: number, options: { clip?: boolean; poster?: boolean } = {}) {
+    const groupDir = join(root, 'qiqi_small')
+    const base = `win_${String(winId).padStart(6, '0')}`
+    await mkdir(join(groupDir, 'labels_txt'), { recursive: true })
+    await mkdir(join(groupDir, 'clips'), { recursive: true })
+    await mkdir(join(groupDir, 'posters'), { recursive: true })
+    const startMs = Date.UTC(2026, 11, 28, 4, 30, 24) + winId * 2000
+    const endMs = Date.UTC(2026, 11, 28, 4, 30, 26) + winId * 2000
+    await writeFile(
+      join(groupDir, 'labels_txt', `${base}.txt`),
+      `win_id=${winId}\nt_start=${formatCst(startMs)}\nt_end=${formatCst(endMs)}\n`,
+      'utf8',
+    )
+    if (options.clip !== false) await writeFile(join(groupDir, 'clips', `${base}.mp4`), 'clip', 'utf8')
+    if (options.poster !== false) await writeFile(join(groupDir, 'posters', `${base}.jpg`), 'poster', 'utf8')
+  }
+
+  it('requireArtifacts=true 遇到 txt 齐但缺 clip/poster 时报 OUTPUT_INCOMPLETE', async () => {
+    const root = await tempRoot()
+    const group = parseSourceFilename('qiqi_small_20261228123022.csv')
+    await writeWindowFiles(root, 0)
+    await writeWindowFiles(root, 1, { poster: false })
+    await expect(readGroupSnapshot(root, group, { requireArtifacts: true })).rejects.toMatchObject({
+      code: 'OUTPUT_INCOMPLETE',
+    })
+  })
+
+  it('ignoreTxtFiles 可排除本计划的未完整窗口，只校验基线窗口', async () => {
+    const root = await tempRoot()
+    const group = parseSourceFilename('qiqi_small_20261228123022.csv')
+    await writeWindowFiles(root, 0)
+    await writeWindowFiles(root, 1, { poster: false })
+    const snapshot = await readGroupSnapshot(root, group, {
+      requireArtifacts: true,
+      ignoreTxtFiles: new Set(['win_000001.txt']),
+    })
+    expect(snapshot.windows.map((item) => item.winId)).toEqual([0])
+  })
+
+  it('注册表重建不因历史缺片崩溃（完整性只在扫描/执行要求时强制）', async () => {
+    const root = await tempRoot()
+    await writeWindowFiles(root, 0, { clip: false, poster: false })
+    const text = await rebuildRegistryText(root, Date.UTC(2026, 11, 28, 4, 30, 30))
+    expect(text).toContain('qiqi_small|qiqi|small|1|win_000000')
   })
 })
 

@@ -1,7 +1,7 @@
 <!--
   模块：内部首页（/app，T05 内部首页与三栏目）
   职责：登录后的统一落地页——欢迎当前用户、展示宠物插画，并提供“了解项目 / 姿态标注 / 音频标注”三个选择卡片。
-  边界：只做入口与展示，不展示统计/假数据、不实现标注；姿态标注进入真实实验切片预览页，音频标注仍为“即将开放”占位；鉴权由路由守卫与 AppShell 负责。
+  边界：只做入口与展示，不展示统计/假数据、不实现标注；姿态标注进入实体窗口播放与五人标注页，音频标注仍为“即将开放”占位；鉴权由路由守卫与 AppShell 负责。
   关联：appSections.ts、components/AppShell.vue、components/PetMascot.vue、views/AppAboutView.vue、views/AppPoseView.vue、views/AppAnnotationView.vue。
 -->
 <script setup lang="ts">

@@ -2,6 +2,18 @@
 
 犬类行为视频标注管理系统（≤10 人在线）：把单机 PySide6 滑窗标注工具重构为 Web 系统。当前按 2026-12-22 用户审阅的五表最小核心方案推进；旧 PRD 中的 2 秒分段、集群锁、5 人标注、审核抽检与训练导出设计暂留作后续业务参考。
 
+> **2027-01-02 最新（二）**：查看他人结果改为一级可配置权限（[ADR-0025](docs/adr/ADR-0025-查看他人结果改为一级可配置权限.md)）——复用 `can_view_others_results`；迁移 `20270102023000_admin_view_others_results` 已应用，普通管理员默认开启、标注员默认关闭、超级管理员固定开启；全量 API 测试 **23 文件 / 135 项通过**，无头 Edge **9 项**通过；姿态页“其他标注员结果”按权限展示，五票/终判/抄送页未变。
+>
+> **2027-01-02 最新（一）**：切分中断恢复与单实例并发（[ADR-0021](docs/adr/ADR-0021-CSV切分一致性与计划单实例并发.md)）、五人众数抄送与普通管理员终判（[ADR-0022](docs/adr/ADR-0022-五人众数抄送与管理员终判.md)）、单张共享只增审计与备份边界（[ADR-0023](docs/adr/ADR-0023-标注并发审计与备份边界.md)）、AI 问答浮窗（[ADR-0024](docs/adr/ADR-0024-AI问答浮窗与外部模型接入.md)）已落地。迁移新增 `can_handle_confuse` 权限、`is_confuse/confuse_at/labeler_N_updated_at`、`admin_annotation_result`、`audit_log`；新增管理员 `/app/review` 与内部页全局 AI 浮窗（真实 DeepSeek `deepseek-flash`，未接知识库/RAG）。全量 API 测试在独立临时测试库 **23 文件 / 133 项通过**，无头 Edge 界面 14 项通过；业务库 8 条标注/227 窗/8 账号保留、密码未被测试重置；API 已重启健康。详见 [架构评审-2027-01-01.md](docs/架构评审-2027-01-01.md) 的逐项修复复核与 [进度记录](docs/开发过程记录.md)。
+>
+> **2027-01-01 最新（五）**：普通管理员默认具备标注权限（[ADR-0020](docs/adr/ADR-0020-普通管理员默认具备标注权限.md)）——迁移把 `role.admin.can_label` 置 true，普通管理员也可标注（仍受超管权限管理，二级权限仍仅超管）。
+>
+> **2027-01-01 最新（四）**：统一标注员身份 + 动态空列（[ADR-0019](docs/adr/ADR-0019-标注员统一身份与动态空列占用.md)）——`annotator` 与 `labeler_1..5` 同 role 同身份，任何 `can_label` 账号均可标注（普通管理员口径见上条 ADR-0020）；每窗动态占最小空列并写标签/时间/`labeler_N_user_id`，5 列满 409 `WINDOW_FULL`；测试结果已清零供手工标注；API 全量 **99 passed**。
+>
+> **2027-01-01 最新（三）**：补充 `labeler_1..5_user_id` 追责字段（[ADR-0018](docs/adr/ADR-0018-标注结果列补充user_id追责字段.md)）——`annotation_result` 每个 labeler 槽位记录标签 + 时间 + 标注人 UUID（FK user、索引、同空同有 CHECK）；回填现有 `labeler_1='站'` 结果；写入/读取/活动/注销按 user_id 归属；基准复测 200 窗逐窗 121.36 ms vs 5 条批量 29.53 ms；API 全量 **98 passed**。
+>
+> **2027-01-01 最新（二）**：多标注员结果列落地（[ADR-0017](docs/adr/ADR-0017-多标注员结果列与逐窗写入.md)）——`labeler_1..5` 不放 `data_pose`；`annotation_result` 临时扩 `labeler_1..5` 五列与 `labeler_1_at..5_at`（旧 `annotator_id/label` 可空兼容）；新增 `labeler_1..5` 标注账号固定写各自列，原子条件写/唯一约束实现“锁列”（不用表锁）；保持逐窗即时写入，DB 基准见 [性能记录-标注写入.md](docs/性能记录-标注写入.md)（200 窗单条 130.37 ms vs 5 条批量 31.27 ms）；真实页面已用 `labeler_1` 标注首窗验证（`annotation_result.labeler_1='站'`）。
+>
 > **2027-01-01 最新**：权限分级与数据资产已落地（[ADR-0016](docs/adr/ADR-0016-权限分级与前端元数据权限及数据资产.md)）——`role` 新增 `vision_data`（可视化前端元数据，默认 true），一级权限 `canLabel` + `visionData` 由超管左右开关分别控制普通管理员/标注员，二级权限（查看标注进度、查看他人结果、导入切分、数据资产）写死仅超管，通用权限本轮暂不做；新增 `GET/PATCH /api/roles/permissions` 与 `GET /api/data-assets`（仅超管）；个人主页新增“数据资产”面板（超管双圆盘：姿态数据按秒数占比 + 音频空态；其他角色入口可见但点开暂无权限）；姿态标注页“当前片段”新增“隐藏/展开元数据”按钮（普通管理员/标注员默认展开，超管可关闭，无权限点击提示暂无权限）；同一份样例视频按 2/3/4/5 秒切分入库共 227 窗（89/59/44/35），3/4/5 秒位于 `runtime-data/media/pose-assets/{3s,4s,5s}`。
 >
 > 以下为 2026-12-28 阶段记录：**2026-12-28 最新**：CSV 切分计划第一版已落地并跑通（[ADR-0015](docs/adr/ADR-0015-CSV切分计划与data_pose窗口写入.md)）——`data` 已更名 `data_pose`，新增 `data_pose.video_id`（NOT NULL UNIQUE → `data_video.video_id`）与 `data_video.materialized`；`/app/data/import` 改为 CSV 切分计划页：超管上传 CSV、填视频文件夹/输出文件夹、选体型 → 服务端扫描固定 2 秒窗（120 槽、窗口内现存行全部有效且有效行≥100）→ 同页审阅计划/剔除/警告 → 确认后只向输出目录写 `labels_txt/win_XXXXXX.txt`，并事务写入 `data_pose` 与逻辑 `data_video`（`materialized=false`），不生成实体视频、不用 GPU；计划/窗口/状态保存在 `D:\nine-axis-label-data\split-plans\<planId>\`。时间/序号无法解析、重复或倒序会阻断整份扫描，窗口内无效九轴行整窗剔除；真实视频时钟校准本轮不做。旧 185 条 `data_video` 及 `media\slices` 对应文件已清理（`media\slice` 36 个无引用旧文件保留），当前 `data_pose` 0 行、`data_video` 0 行、`video_id` 下一值 1；API **61 passed**；无头 Edge 确认流程 15 项 + 表单上传/取消 9 项通过，截图/报告在 `D:\nine-axis-label-data\split-test-20261228\`。下一步：真实视频时间精度/时钟校准、物理视频切片与正式标注接入 `data_pose`/`data_video`（`segmentSeconds` 分配校验、超管分配标注权限）。
