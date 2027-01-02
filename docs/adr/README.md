@@ -1,5 +1,7 @@
 # adr
 > 状态：ADR-0001~0005（2026-12-17）+ ADR-0006（2026-12-18，v2.6 口径与首期技术栈）+ ADR-0007（2026-12-20，三角色与计件账本口径）+ ADR-0008（2026-12-22，首期五表最小核心模型）+ ADR-0009（2026-12-23，离线视频切分 data_video 表与网页导入边界）+ ADR-0010（2026-12-24，离线切片按源哈希+秒数+体型去重，不新增字段）+ ADR-0011（2026-12-24，离线切片改用 GPU + FastAPI，GPU_ID 环境变量）+ ~~ADR-0012（2026-12-24，GPU 切片提升为 `apps/gpu-split` 一级应用，修订目录边界；2026-12-25 由 ADR-0013 取代）~~ + ADR-0013（2026-12-25，GPU 切片服务回退到 `services/inference`）+ ADR-0014（2026-12-27，姿态标注实验切片预览读 `data_video`、按秒数/体型分组、Windows Fastify Range → Linux Nginx Range，暂不改 `data`）+ ADR-0015（2026-12-28，`data` 更名 `data_pose`；CSV 驱动 2 秒窗、严格行/窗口校验、计划文件存储、txt-only 与 data_pose/data_video 写入，不上 GPU/分布式）+ **ADR-0016（2027-01-01，权限分级：通用暂不做/一级 canLabel+visionData 双开关/二级仅超管；前端元数据显隐权限 vision_data；数据资产仅超管与 2/3/4/5 秒样例切分）** + **ADR-0017（2027-01-01，annotation_result 临时扩展 labeler_1..5 结果列 + labeler_1..5 账号固定列映射；原子条件写实现锁列；逐窗即时写+DB 基准；不做集群）** + **ADR-0018（2027-01-01，补充 labeler_1..5_user_id 工资/追责字段与外键/一致性 CHECK；读写/活动/注销按 user_id 归属；补充 ADR-0017）** + **ADR-0019（2027-01-01，标注员统一身份：任何 can_label 账号均可标注，按窗口动态占最小空列并记录 user_id；修订 ADR-0017 固定账号↔列映射）** + **ADR-0020（2027-01-01，普通管理员默认 can_label=true，可标注，受超管权限开关管理；修订 ADR-0019 中“仅普通管理员只读”）** + **ADR-0021~0024（2027-01-02：切分恢复/单实例、五人众数抄送管理员终判、单张审计与备份边界、AI问答浮窗）** + **ADR-0025（2027-01-02，查看他人结果改为一级可配置权限：admin 默认开、annotator 默认关、超管固定开；修订 ADR-0016 的二级分类与 ADR-0020 的默认值）** + **ADR-0026（2027-01-02，审计扩展：role 触发器 + 登录/账号/切分应用事件 + 仅超管审计查询页）** + **ADR-0027（2027-01-02，预留数据导出/账号创建管理两个二级固定权限）** + **ADR-0028（2027-01-02，`annotation_result.label` 改为当前最终标签快照：多数≥3/管理员终判写入，未决保持 NULL）** + **ADR-0029（2027-01-02，API 数据库连接会话固定 UTC，修复 Prisma 读/筛选时间快 8 小时；落实 ADR-0002）** + **ADR-0030（2027-01-02，音频 Phase 0：最小受管模型资产 + CC0 样例 + base/tuned 嵌入与相似度 CLI 实验；不建音频表/API/页面、不设正式阈值）**
+>
+> 2027-01-02 后续实现新增：**ADR-0031（音频两表与候选区间切分：embedding-only、两空间可选、文件夹扫描、GPU 默认、内存队列）** + **ADR-0032（姿态窗口小集群：每 5 窗一组、追加不重排、API/UI 集群导航）** + **ADR-0033（超管账号管理：建号/停用启用/重置密码/显示名，不做硬删除/改角色/会话吊销）** + **ADR-0034（数据库自动备份与 14 天保留：pg_dump 文件非表、每日 03:30 计划任务、恢复演练）** + **ADR-0035（毫秒级视频剪切脚本仅设计文档）** + **ADR-0036（本地 Milvus 只读连通与 RAG v0.2 规划）**。
 
 ## 目的
 记录架构决策（Architecture Decision Record）：为什么选这个方案、放弃了什么、后果是什么。供 AI 与开发者在改动架构相关代码前快速对齐口径。
@@ -47,9 +49,15 @@
   - [ADR-0028-annotation_result-label作为当前最终标签.md](ADR-0028-annotation_result-label作为当前最终标签.md) —— 用户要求下游导出基于 `label`：满五票多数≥3 同事务写多数标签；管理员终判同事务写最终标签；抄送待终判/未定稿保持 NULL；不新增改判，不改五票/终判表/计件；迁移 `20270102035000` 回填 1 条并建索引。
   - [ADR-0029-数据库连接会话固定UTC.md](ADR-0029-数据库连接会话固定UTC.md) —— 修审计日期筛选时发现 Prisma PG 适配器按会话时区读 `timestamptz`，API 时间快 8 小时；在 `db/prisma.ts` 连接传 `options: '-c timezone=UTC'`，只影响应用连接，不改服务器/历史数据；落实 ADR-0002。
   - [ADR-0030-音频Phase0嵌入实验与模型资产入库.md](ADR-0030-音频Phase0嵌入实验与模型资产入库.md) —— 音频 Phase 0：最小受管资产（BEATs+活跃 dog-v2+两门控，10 文件、SHA 清单、LFS）、17 段 BigSoundBank CC0 样例、3 条临时参考、`audio_dog` CLI（base/tuned 768d、门控/四分类、pairwise/raw cosine/(S+1)/2、JSON/JSONL/CSV）；数值对拍/耗时/局限已记录；未建音频表/API/页面，未定正式阈值/提取器，正式 10 条参考仍缺；模型包无 LICENSE，对外再分发前需确认。
+  - [ADR-0031-音频两表与候选区间切分.md](ADR-0031-音频两表与候选区间切分.md) —— 用户修订后只建 `data_audio` + `audio_result`；不建 `audio_source`/`audio_policy`/任务表；只用 embedding（base/tuned 独立可选，不用门控/四分类）；只扫描文件夹不传 CSV；默认 GPU、CUDA 失败不静默回退；阈值/区间可调、候选不自动发布；内存队列、事务写库与标注冲突拒绝、Range 预览、导出 join；测试/GPU 证据。
+  - [ADR-0032-姿态窗口小集群.md](ADR-0032-姿态窗口小集群.md) —— 新增 `pose_cluster` 与 `data_pose.cluster_id/cluster_seq`，每 5 个连续窗口一组；事务内追加只增新集群、不重排旧集群/不补旧短尾；227 窗回填 46 集群（2s 18、3s 12、4s 9、5s 7）；API clusters 与前端集群内导航；不改变每窗五票，不做领取/租约。
+  - [ADR-0033-超管账号管理.md](ADR-0033-超管账号管理.md) —— 新增 `/app/accounts`、账号列表安全字段、PATCH 仅支持状态/重置密码/显示名；不硬删除/不改角色/不强制首次改密；自停用与最后一位 active 超管保护；审计白名单；明确 `sessionsRevoked=false`（无状态 Cookie 不吊销的已接受限制）。
+  - [ADR-0034-数据库自动备份与14天保留.md](ADR-0034-数据库自动备份与14天保留.md) —— 备份是外部 pg_dump 文件不是表；`scripts/backup-db.mjs` 全库 dump + sha256 + pg_restore -l；只清理 automatic 下 14 天前 auto 命名备份；恢复临时库演练；Windows `NineAxisLabel-DailyBackup` 每日 03:30 已注册并试跑；媒体不在 dump。
+  - [ADR-0035-毫秒级视频剪切脚本设计.md](ADR-0035-毫秒级视频剪切脚本设计.md) —— 只写设计文档不实现脚本；现有姿态参数已到毫秒、CSV planner 仍整秒；拟议 `--start-ms/--end-ms` CLI、默认重编码、ffprobe 校验与帧率精度边界；CSV 毫秒窗另立变更。
+  - [ADR-0036-本地Milvus连通与RAG规划.md](ADR-0036-本地Milvus连通与RAG规划.md) —— 本机 Milvus v2.4.0 只读连通成功（pymilvus 2.4.15、list_collections 已有旧演示 collection，未建/未写/未删）；按“PostgreSQL 真值 + Milvus 可重建向量索引、只检索 active、混合检索带出处”写 RAG v0.2 计划；不建知识表/API/UI/collection。
 
 ## 规划内容
-- 上述 0001~0005 五篇初始 ADR + 0006~0030；后续随项目演进的重大决策（缓存策略、部署扩容、媒体存储、RAG 等）陆续追加
+- 上述 0001~0005 五篇初始 ADR + 0006~0036；后续随项目演进的重大决策（缓存策略、部署扩容、媒体存储、RAG 等）陆续追加
 
 ## 入口文档
 1. 根 [AGENTS.md](../../AGENTS.md) → 本目录
@@ -57,7 +65,7 @@
 3. 术语见 [glossary.md](../glossary.md)
 
 ## 约束
-- **新增 ADR 规则**：编号顺延（下一篇 0031），文件名格式 `ADR-XXXX-短标题.md`，每篇含背景/决策/备选/后果
+- **新增 ADR 规则**：编号顺延（下一篇 0037），文件名格式 `ADR-XXXX-短标题.md`，每篇含背景/决策/备选/后果
 - 已 Accepted 的 ADR 不允许就地修改；需要变更时写新 ADR 并注明取代（Supersedes）旧篇，旧篇标注 Superseded
 - ADR-0001~0005 写作于 v2.4/v2.5 时期，其中与 PRD v2.6 冲突的条款已由 ADR-0006 部分取代；ADR-0006 中审核员/计件相关条款由 ADR-0007 修订；**2026-12-22 起，涉及旧 6 表/T03b 数据模型及旧多人标注/审核/计件口径的条款由 ADR-0008 阶段性取代**；其余冲突项详见 [tasks.md](../tasks.md) §7、PRD v2.7 与 [数据模型对齐.md](../数据模型对齐.md)
 - 只放 Markdown；与需求无关的细节留在 PRD，与实现无关的取舍不在 ADR 展开

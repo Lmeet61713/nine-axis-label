@@ -1,8 +1,8 @@
 /**
- * 模块：姿态预览接口类型与展示文案（姿态标注预览 · 2026-12-27；多标注员列 · 2027-01-01）
- * 职责：定义 /api/pose/clips 的响应结构（本人标注/updatedAt、可写列、五人窗口状态/终判、受 canViewOthersResults 控制的他人槽位结果）与标注提交结果，提供体型中文名供 AppPoseView 使用。
- * 边界：只做类型与纯展示辅助；不发起请求、不持久化状态；标签清单由服务端下发，前端不硬编码；不计算多数/抄送，一律使用接口的 voteState/finalLabel。
- * 关联：views/AppPoseView.vue、apps/api/src/routes/pose-clips.ts、apps/api/src/routes/pose-annotations.ts、apps/api/src/auth/labelerSlot.ts；ADR-0017。
+ * 模块：姿态预览接口类型与展示文案（姿态标注预览 · 2026-12-27；多标注员列 · 2027-01-01；小集群 · 2027-01-02）
+ * 职责：定义 /api/pose/clips 的响应结构（选中方案内按 clusterNo 升序的 clusters、每窗 clusterId/clusterSeq、本人标注/updatedAt、可写列、五人窗口状态/终判、受 canViewOthersResults 控制的他人槽位结果）与标注提交结果，提供体型中文名供 AppPoseView 使用。
+ * 边界：只做类型与纯展示辅助；不发起请求、不持久化状态；标签清单由服务端下发，前端不硬编码；不计算多数/抄送，一律使用接口的 voteState/finalLabel；不在前端重排/重建集群，clusters 与 clusterSeq 均以接口为准。
+ * 关联：views/AppPoseView.vue、apps/api/src/routes/pose-clips.ts、apps/api/src/media/poseClusters.ts、apps/api/src/routes/pose-annotations.ts、apps/api/src/auth/labelerSlot.ts；ADR-0017、ADR-0032。
  */
 
 export type PosePetSize = 'small' | 'large'
@@ -13,6 +13,17 @@ export interface PoseClipGroup {
   key: string
   segmentSeconds: number
   petSize: PosePetSize
+  clipCount: number
+}
+
+/** 姿态小集群（选中方案内按 clusterNo 升序；每 5 个连续窗口一组，短尾允许）。 */
+export interface PoseCluster {
+  clusterId: string
+  clusterNo: number
+  /** 集群窗口播放时间轴起点（min data_video.start_seconds，秒），不是 epoch 的 data_pose.start_ms。 */
+  startSeconds: number
+  /** 集群窗口播放时间轴终点（max data_video.end_seconds，秒）。 */
+  endSeconds: number
   clipCount: number
 }
 
@@ -59,6 +70,10 @@ export interface PoseClipItem {
   endSeconds: number
   segmentSeconds: number
   petSize: PosePetSize
+  /** 所属姿态小集群；未分组旧/测试窗口为 null。 */
+  clusterId: string | null
+  /** 集群内窗口序号 1–5；与 clusterId 同空同有。 */
+  clusterSeq: number | null
   /** false = 逻辑窗口（源视频 + 偏移播放），true = 已物理切片。 */
   materialized: boolean
   /** 兼容字段：服务端已按窗口抽片，前端不再用它做偏移播放。 */
@@ -87,6 +102,8 @@ export interface PoseClipItem {
 export interface PoseClipsResponse {
   groups: PoseClipGroup[]
   selected: PoseClipGroup | null
+  /** 选中方案内的小集群，按 clusterNo 升序；无集群（未分组旧/测试数据）为 []。 */
+  clusters: PoseCluster[]
   /** 可选姿态标签（服务端白名单，9 项）。 */
   labels: string[]
   total: number

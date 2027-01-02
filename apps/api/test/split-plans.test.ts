@@ -1,8 +1,8 @@
 /**
- * 模块：CSV 切分计划 HTTP 全流程测试（CSV 切分计划 · 2026-12-28）
- * 职责：覆盖权限、multipart 扫描→待审→窗口分页→确认→txt/data_pose/data_video 写入；同时验证两种 CSV 时间格式和重复执行拒绝。
- * 边界：使用真实 PostgreSQL、临时 30 秒合成视频与临时计划根/输出目录；不启动监听端口、不访问真实视频；结束后清理本测试自己的行与目录。
- * 关联：routes/split-plans.ts、split/planRunner.ts、split/executor.ts、split/planner.ts。
+ * 模块：CSV 切分计划 HTTP 全流程测试（CSV 切分计划 · 2026-12-28；姿态小集群 2027-01-02）
+ * 职责：覆盖权限、multipart 扫描→待审→窗口分页→确认→txt/data_pose/data_video/pose_cluster 写入（每 5 窗一组、cluster_seq 1..5、追加单窗短尾）；同时验证两种 CSV 时间格式和重复执行拒绝。
+ * 边界：使用真实 PostgreSQL、临时 30 秒合成视频与临时计划根/输出目录；不启动监听端口、不访问真实视频；结束后清理本测试自己的 pose_cluster/data_pose/data_video 行与目录。
+ * 关联：routes/split-plans.ts、split/planRunner.ts、split/executor.ts、split/planner.ts、media/poseClusters.ts。
  */
 import { spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
@@ -165,12 +165,17 @@ async function waitForStatus(status: PublicPlan['status'], timeoutMs = 15_000): 
 }
 
 async function cleanupSourceTable(sourceTable: string): Promise<void> {
-  const poses = await prisma.dataPose.findMany({ where: { sourceTable }, select: { txtId: true, videoId: true } })
+  const poses = await prisma.dataPose.findMany({ where: { sourceTable }, select: { txtId: true, videoId: true, clusterId: true } })
   const ids = poses.map((pose) => pose.txtId)
   const videoIds = poses.map((pose) => pose.videoId)
+  const clusterIds = [...new Set(poses.map((pose) => pose.clusterId).filter((id): id is string => typeof id === 'string'))]
   if (ids.length > 0) await prisma.annotationResult.deleteMany({ where: { dataId: { in: ids } } })
   if (ids.length > 0) await prisma.dataPose.deleteMany({ where: { txtId: { in: ids } } })
   if (videoIds.length > 0) await prisma.dataVideo.deleteMany({ where: { videoId: { in: videoIds } } })
+  // 只删本测试窗口所属且已无窗口引用的集群；其他测试/历史集群不动。
+  if (clusterIds.length > 0) {
+    await prisma.poseCluster.deleteMany({ where: { clusterId: { in: clusterIds }, dataPoses: { none: {} } } })
+  }
 }
 
 beforeAll(async () => {
@@ -357,6 +362,18 @@ describe('CSV 切分计划 HTTP 全流程', () => {
     expect(Number(poses[0]?.startMs)).toBe(BASE_MS)
     expect(Number(poses[0]?.endMs)).toBe(BASE_MS + 2000)
     expect(poses.every((pose) => pose.txtId.startsWith(`${planId}_win_`))).toBe(true)
+    // 15 个连续窗口在最终事务内每 5 个一组建 3 个集群，cluster_seq 依次 1..5；集群号从当前方案 max+1 起连续。
+    expect(poses.map((pose) => pose.clusterSeq)).toEqual([1, 2, 3, 4, 5, 1, 2, 3, 4, 5, 1, 2, 3, 4, 5])
+    expect(poses.every((pose) => pose.clusterId !== null)).toBe(true)
+    const clusterIds = [...new Set(poses.map((pose) => pose.clusterId))]
+    expect(clusterIds).toHaveLength(3)
+    const clusters = await prisma.poseCluster.findMany({ where: { clusterId: { in: clusterIds } }, orderBy: { clusterNo: 'asc' } })
+    expect(clusters).toHaveLength(3)
+    expect(clusters.map((cluster) => cluster.clusterNo)).toEqual([clusters[0]!.clusterNo, clusters[0]!.clusterNo + 1, clusters[0]!.clusterNo + 2])
+    expect(clusters.every((cluster) => cluster.segmentSeconds === 2 && cluster.petSize === 'small')).toBe(true)
+    for (const cluster of clusters) {
+      expect(poses.filter((pose) => pose.clusterId === cluster.clusterId)).toHaveLength(5)
+    }
 
     const again = await app.inject({
       method: 'POST',
@@ -491,6 +508,12 @@ describe('CSV 切分计划 HTTP 全流程', () => {
     expect((await readdir(labelsDir)).sort()).toEqual(Array.from({ length: 16 }, (_, index) => `win_${String(index).padStart(6, '0')}.txt`).sort())
     expect((await readFile(join(labelsDir, 'win_000015.txt'), 'utf8')).startsWith('win_id=15\n')).toBe(true)
     expect(await prisma.dataPose.count({ where: { sourceTable } })).toBe(1)
+    // 追加只有 1 个新窗口：单独开一个短尾集群（cluster_seq=1），不补旧集群、不改旧窗口。
+    const appended = await prisma.dataPose.findFirst({ where: { sourceTable }, include: { cluster: { include: { dataPoses: true } } } })
+    expect(appended?.clusterSeq).toBe(1)
+    expect(appended?.cluster?.dataPoses).toHaveLength(1)
+    expect(appended?.cluster?.segmentSeconds).toBe(2)
+    expect(appended?.cluster?.petSize).toBe('small')
     const registry = await readFile(join(outputDir, 'collections.txt'), 'utf8')
     expect(registry).toContain('qiqi_small|qiqi|small')
     await cleanupSourceTable(sourceTable)

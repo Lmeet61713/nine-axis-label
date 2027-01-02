@@ -1,5 +1,7 @@
 # web
-> **2027-01-02 后续（最新）**：新增仅超管 `/app/audit` 审计记录页（筛选、分页、展开旧/新 JSON、只读）；顶栏在原导航后为超管增加“审计记录”；权限页二级权限新增“数据导出”“账号创建管理”两张锁定卡（预留，无开关）；`AuthUser.permissions` 增 `canExportData`/`canManageUsers`。无头 Edge **34 项**检查通过（含审计筛选/展开/分页/日期、非超管拒绝、原页面冒烟），`vue-tsc --noEmit`/build 通过。
+> **2027-01-02（五，最新）**：`/app/audio` 改为超管**音频候选工作台**（`AppAudioView.vue`）：扫描受管文件夹、base/tuned 可选、阈值/区间与 GPU 默认、任务轮询、候选列表与 Range 源预览、非超管拒绝且不请求音频接口；`/app/accounts` 新增超管账号管理页（`AppAccountsView.vue`）；`/app/pose` 增加小集群列表/进度与集群内导航（每 5 窗一组，上下段与预热/自动前进不跨集群）；顶栏按 `canManageUsers` 增“账号管理”；`appSections` 音频卡不再“即将开放”。无头 Edge 2027-01-02 新功能 **账号+姿态 31 项**、**音频工作台 32 项**通过；根 typecheck/build 通过。旧 `AppAnnotationView.vue` 不再挂路由，仅保留历史文件（后续可清理）。
+>
+> **2027-01-02 后续（上一轮）**：新增仅超管 `/app/audit` 审计记录页（筛选、分页、展开旧/新 JSON、只读）；顶栏在原导航后为超管增加“审计记录”；权限页二级权限新增“数据导出”“账号创建管理”两张锁定卡（预留，无开关）；`AuthUser.permissions` 增 `canExportData`/`canManageUsers`。无头 Edge **34 项**检查通过（含审计筛选/展开/分页/日期、非超管拒绝、原页面冒烟），`vue-tsc --noEmit`/build 通过。
 >
 > **2027-01-02 权限调整（上一轮）**：`profilePermissions.ts` 把“查看他人结果”从二级锁定移到一级权限；超管可分别开关普通管理员（默认开）和标注员（默认关），超管固定开。管理员姿态页可见其他槽位标签与标注人显示名，标注员默认不可见；无头 Edge **9 项**检查通过，根 `typecheck`/`build` 通过。
 >
@@ -36,12 +38,20 @@
 - `src/stores/auth.ts`：权限类型补 `canExportData`、`canManageUsers`；`router/index.ts` 注册 `app-audit`；`AppPermissionsView.vue`/`AppAuditView.vue` 顶部模块注释同步。
 - 验证：`vue-tsc --noEmit`、build 通过；无头 Edge（`runtime-data/verify-audit-20270102.py`）**34 项通过**，截图/结果在 `runtime-data/verification-20270102/`；审计页日期筛选依赖 API 连接会话 UTC（ADR-0029）。
 
+## 2027-01-02 后续增量（音频工作台、账号管理、姿态小集群）
+
+- `src/views/AppAudioView.vue` + 路由 `/app/audio`：仅 `super_admin` 初始化并请求 `/audio/config`、`/audio/candidates`、`/audio/jobs`；非超管只显示拒绝态、不请求音频接口。步骤：扫描受管文件夹（允许根可点击填入、递归列表默认全选、视频/音频标签与大小）→ 选 base/tuned、调整低/高阈值与最短/最长区间、默认 GPU(cuda)/显式 CPU → 提交 `/audio/analyze` 并约 1.2s 轮询任务（完成展示 candidate/removed/fileCount/actualDevice/elapsed/referenceSet/reportPath/scoreCache；失败展示 errorCode/error；内存队列重启丢失提示）→ 按空间筛选候选、显示 score/写入时间，选择候选以 Range 读源并在 `loadedmetadata` 定位 `startMs/1000`、到 `endMs-15ms` 自动暂停并给“重听”。不提供标注/发布/丢弃；不落永久切片；临时参考警告显著。
+- `src/views/AppAccountsView.vue` + 路由 `/app/accounts`：仅 `canManageUsers` 加载列表与非空请求；列表显示显示名/登录账号/角色/状态/创建时间；创建账号（可随机生成 16 位密码、默认掩码、不回显/不日志）；停用/启用（PATCH）、重置密码弹窗（成功后清空输入并关闭）、显示名；不提供删除/改角色/强制首次改密；明确重置密码不吊销现有 Cookie、再次启用未过期旧 Cookie 可能恢复。
+- `src/views/AppPoseView.vue`：当前方案增加集群列表/标注进度（当前账号已标注窗口数；tooltip 同时给五票已满数）；点击切换集群，上一段/下一段、三路预热与提交后自动前进仅当前集群内，边界禁用；无集群旧/测试数据回退线性；混合数据补“未分组”组。
+- `src/components/AppShell.vue`：顶栏按 `canManageUsers` 增“账号管理”；移动端导航改为可横向滚动，避免 6 项挤压。`src/appSections.ts`：音频卡 `upcoming:false`，说明改为超管音频候选工作台。`src/profilePermissions.ts`：账号/导出权限说明同步现状。
+- 验证：`runtime-data/verify-accounts-pose-20270102.py` 31 项、`runtime-data/verify-audio-workbench-20270102.py` 32 项通过；截图在 `runtime-data/verification-20270102/`；控制台只有登录前 `/auth/me` 401 探测与既有 favicon 404，无 page error。根 typecheck/build 通过。
+
 ## 当前内容（历史流水，至 2027-01-01；当前增量见上）
 
 - `src/main.ts`：挂载 Pinia、Router、Element Plus（中文 locale）与全局样式；Pinia 先于 Router 安装，供路由守卫读取登录态
 - `src/router/index.ts`：公开路由 `/` → `LandingView`、`/login` → `LoginView`、`/scaffold` → `HomeView`，`/landing` 重定向到 `/`；内部路由 `/app` 使用同时含顶栏与 `RouterView` 的 `AppShell`，子路由为 `''`（内部首页）、`about`（了解项目）、`pose`（姿态标注 → `AppPoseView` 视频预览）、`audio`（音频标注 → 占位页）、`profile`（个人主页）、`profile/permissions`（权限总览）、`data/import`（CSV 切分计划）；`beforeEach` 首次需要时 `loadSession()`，未登录访问 `/app*` → `/login?redirect=...`，已登录访问 `/login` → 安全 redirect 或 `/app`；`afterEach` 更新标题
 - `src/authRedirect.ts`：`DEFAULT_AUTH_LANDING = '/app'`，`resolveAuthRedirect()` 只允许 `/app` 及子路径/查询/锚点，过滤外链、`//`、`/outside` 等开放跳转
-- `src/appSections.ts`：三个栏目（了解项目 / 姿态标注 / 音频标注）的唯一展示配置——标题、说明、路由、宠物插画变体、是否“即将开放”；姿态已开放实验切片预览（`upcoming:false`），音频仍为即将开放；顶栏与首页卡片共用
+- `src/appSections.ts`：三个栏目（了解项目 / 姿态标注 / 音频标注）的唯一展示配置——标题、说明、路由、宠物插画变体、是否“即将开放”；姿态与音频均已 `upcoming:false`（音频进入超管候选工作台）；顶栏与首页卡片共用
 - `src/profilePermissions.ts`：权限展示配置按 `group` 分组——通用权限（暂不做，空组不渲染）、一级权限（`canLabel` 标注数据、`visionData` 可视化前端元数据、`canHandleConfuse` 处理抄送标注、`canViewOthersResults` 查看他人结果，可由超管双开关控制普通管理员/标注员，超管固定）、二级权限（`canViewProgress`、`canImportSplit`，写死仅超管）；另含 `LEVEL2_EXTRA_CARDS` 展示项“数据资产”；只读配置，不发起请求
 - `src/dataAssets.ts`（2027-01-01）：数据资产接口 DTO（`DataAssetSegment` / `DataAssetSlice` / `DataAssetsResponse`），与 `GET /api/data-assets` 对齐
 - `src/components/DataAssetDonut.vue`（2027-01-01）：数据资产圆盘组件（纯 props、内联 SVG 圆盘、中心总数、图例数量/占比、空态圆盘；不引外部图表库）数据资产圆盘组件（纯 props、内联 SVG 圆环、中心总数、图例数量/占比、空态圆环；不引外部图表库）
@@ -55,10 +65,10 @@
 - `src/components/PetMascot.vue`：本地原创内联 SVG 宠物插画（`paw` / `dog` / `cat` 三个变体），用于欢迎区、三张选择卡片与占位页；不引外链图库
 - `src/components/ProfileActivityChart.vue`：通用月度标注活动折线图（纯 props）——SVG 折线/面积、每日刻度、今天金点、月累计/活跃天数摘要；无数据时仍画 0 基线并提示；供个人主页默认「账号概览」面板使用
 - `src/components/README.md`：组件目录说明与约定
-- `src/views/AppHomeView.vue`：内部首页（`/app`）——欢迎当前用户、宠物插画、“选择一个栏目”与三张选择卡片（了解项目 / 姿态标注 / 音频标注）；姿态卡不再显示“即将开放”，音频卡仍显示；无统计数字/假数据
+- `src/views/AppHomeView.vue`：内部首页（`/app`）——欢迎当前用户、宠物插画、“选择一个栏目”与三张选择卡片（了解项目 / 姿态标注 / 音频标注）；姿态卡与音频卡均不再显示“即将开放”（音频进入超管工作台，页面自身拒绝非超管）；无统计数字/假数据
 - `src/views/AppAboutView.vue`：了解项目页（`/app/about`）——说明三个业务栏目与当前阶段（姿态五人标注/抄送处理/审计/AI 问答已上线，音频建设中，AI 尚未接入知识库）
 - `src/views/AppPoseView.vue`：**姿态标注页（`/app/pose`，2026-12-27 预览；2026-12-31 基础标注；2027-01-01 元数据显隐与多标注员结果列）**——进入读取 `/api/pose/clips`；切分方案选择器；三路 `<video>` 轮换预热（当前 + 后两段，静态首帧 poster 兜底）；上一段/下一段；加载/无数据/错误与重试；右侧面板顶部始终显示「隐藏元数据 / 展开元数据」按钮：超管或 `visionData=true` 可切换 `.clip-facts` 显隐（默认展开），`visionData=false` 时默认折叠、点击提示“暂无权限”；9 个姿态标签按钮与提交：所有 `canLabel=true` 账号（annotator / admin / labeler_1..5 / super_admin）身份一致均可标注（普通管理员默认也可标注，受超管开关管理）；状态显示“我的标注：X · labeler_N / 尚未标注 · 本次写入 labeler_N（已填 x/5）/ 该窗口 5 个标注位已填满”；提交带当前 `nextSlot`，成功后 260 ms 自动跳下一段、末段停留，409（SLOT_LOCKED/WINDOW_FULL）刷新当前窗口占用状态并保留当前视频；超管展示 `otherAnnotations` 摘要；本组已标注按本人结果统计；无草稿/审核/多人平均聚合
-- `src/views/AppAnnotationView.vue`：**音频标注占位页**（当前仅 `/app/audio` 使用；姿态路由已改用 `AppPoseView`）——“即将开放”说明、宠物插画、`!canLabel` 提示与返回内部首页；不实现播放/标注；没有假开始/上传按钮
+- `src/views/AppAnnotationView.vue`：**历史音频占位页**（2027-01-02 起 `/app/audio` 已改为 `AppAudioView`；本文件不再挂路由，待清理）——“即将开放”说明、宠物插画与返回内部首页；不实现播放/标注
 - `src/views/AppProfileView.vue`：个人主页（`/app/profile`）——大号首字头像、显示名/角色、`username` 与 `userId`（不显示任何密码行）；下方为左侧「账号设置」侧栏 + 右侧面板：默认「账号概览」显示本月每日标注活动折线图（读取 `/api/auth/me/activity`，含加载/错误重试/无数据态），侧栏可切换修改密码、我的权限（链接到权限总览）、数据资产（2027-01-01：所有角色可见；超管打开时调用 `/api/data-assets` 并排展示姿态数据与音频数据两张圆盘，非超管只显示“暂无权限”锁定面板且不发请求）、隐私政策、退出登录（二级确认弹窗）、注销账号（二级确认面板；删除本人结果/计数/账号，`data` 保留）；各设置面板点击后才渲染
 - `src/views/AppPermissionsView.vue`：权限总览与超管权限管理（`/app/profile/permissions`）——按一级权限（标注数据、可视化前端元数据、处理抄送标注、查看他人结果）与二级权限（查看标注进度、数据导入与切分、数据资产）分组；超管视角加载 `GET /api/roles/permissions`，一级权限卡片含左右两个无障碍开关分别控制普通管理员/标注员（`PATCH /api/roles/:roleCode/permissions`），二级权限仅显示“仅超级管理员”锁定卡片无开关、`canImportSplit` 超管仍可点击进入 `/app/data/import`；非超管视角只读展示自己的状态；通用权限空组不渲染；权限卡片悬停上浮/阴影/渐变光晕/状态微动效（`prefers-reduced-motion` 下关闭）
 - `src/views/AppDataImportView.vue`：**CSV 切分计划页（`/app/data/import`，2026-12-28）**——仅 `canImportSplit` 可用；表单上传 CSV、填视频文件夹/输出文件夹、选 small/large（窗口固定 2 秒）；扫描完成后同页显示解析口径、视频清单、剔除统计/警告、保留窗口分页表；有警告需勾选确认；确认后页面显示 txt/`data_pose`/`data_video` 数量与输出目录；取消待审返回表单；刷新页面从服务端恢复当前待审/执行/最近结果；不渲染播放器/切片；不写文件/数据库；无权限显示提示
@@ -110,7 +120,7 @@ pnpm --filter @nine-axis-label/web build
 - 首屏（宠派品牌页，公开）：http://127.0.0.1:5173/
 - 登录页（公开；已登录自动进 `/app`）：http://127.0.0.1:5173/login
 - 内部首页（需登录）：http://127.0.0.1:5173/app
-- 内部栏目：`/app/about`（了解项目）、`/app/pose`（姿态标注·实验切片视频预览）、`/app/audio`（音频标注·即将开放）
+- 内部栏目：`/app/about`（了解项目）、`/app/pose`（姿态标注·实体切片 + 小集群导航）、`/app/audio`（超管音频候选工作台）
 - 个人主页（需登录）：`/app/profile`；权限总览：`/app/profile/permissions`
 - 超管 CSV 切分计划（需登录且 `canImportSplit`）：`/app/data/import`
 - 原脚手架首页（旧调试页）：http://127.0.0.1:5173/scaffold
@@ -138,7 +148,7 @@ CSV 切分计划验证记录（2026-12-28）：用真实第二张模拟表与临
 
 ## 约束
 
-- 只放前端 TS/Vue 代码与配置；后端逻辑不进本目录；姿态当前只做实验切片只读预览，正式标注待 CSV→切分→data 流程；音频仍为占位
+- 只放前端 TS/Vue 代码与配置；后端逻辑不进本目录；姿态五票标注/集群导航、超管音频候选工作台、账号管理、审计页均已接入；音频五票/终判页面尚未实现
 - 新增源码模块必须写顶部模块注释（Vue 用 HTML 注释）；新增文件夹须有 README
 - 内部页访问控制由前端路由守卫负责，真正的业务权限仍须由后端接口校验；姿态预览对三种 active 登录角色统一开放（不按 `canLabel` 分叉），后续正式标注/分配再按权限层设计
 - 公共首屏视觉以用户 2026-12-23 确认的三幕样图与细节为准；登录页既有视觉不随意重做；`/scaffold` 保留但不作为当前业务入口

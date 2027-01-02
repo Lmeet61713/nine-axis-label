@@ -74,9 +74,12 @@ describe('五表最小核心模型', () => {
     expect(rows.map((row) => row.tablename)).toEqual([
       'admin_annotation_result',
       'annotation_result',
+      'audio_result',
       'audit_log',
+      'data_audio',
       'data_pose',
       'data_video',
+      'pose_cluster',
       'role',
       'salary_counter',
       'user',

@@ -64,13 +64,13 @@ export const PROFILE_PERMISSIONS: readonly PermissionInfo[] = [
     key: 'canExportData',
     group: 'level2',
     title: '数据导出',
-    description: '预留权限：后续用于导出标注与终判数据（以最终 label 字段为基）；仅超级管理员可用，导出功能尚未实现。',
+    description: '预留权限：后续通用标注/终判数据导出（以最终 label 字段为基）；当前仅音频工作台由超管导出已定稿的 audio_result，通用导出尚未接入此权限位。',
   },
   {
     key: 'canManageUsers',
     group: 'level2',
     title: '账号创建管理',
-    description: '查看与创建账号（当前只有账号接口按此权限校验；完整账号管理界面、停用与重置密码后续实现）；仅超级管理员可用。',
+    description: '查看与创建账号、停用/启用账号、重置密码与修改显示名（/app/accounts）；仅超级管理员可用，不提供硬删除或角色修改。',
   },
 ]
 

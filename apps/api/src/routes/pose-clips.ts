@@ -1,8 +1,8 @@
 /**
- * 模块：姿态标注实验切片预览路由（姿态标注预览 · 2026-12-27；多标注员结果列 2027-01-01）
- * 职责：GET /api/pose/clips 按 data_video 的 (segmentSeconds, petSize) 分组返回窗口与播放地址，并附带姿态标签清单、当前账号本人结果（labeler_N / slotNo / updatedAt）、nextSlot、filledSlots、五人窗口状态与多数/管理员终判标签，以及受 canViewOthersResults 限制的 otherAnnotations；GET 媒体流与首帧海报接口保持不变。
- * 边界：只读 data_video / data_pose / annotation_result / admin_annotation_result；逻辑窗口由 media/poseSegment.ts 用 ffmpeg 抽片，严禁把源视频整段返回前端；poster 只读磁盘已生成首帧；不写标注结果；只向普通用户投影最终标签与本人票，不泄露其他四票/账号名。
- * 关联：media/poseGroups.ts、media/byteRange.ts、media/posePoster.ts、routes/pose-annotations.ts、auth/labelerSlot.ts、split/txt.ts（POSE_LABELS）、web AppPoseView.vue；ADR-0014、ADR-0017。
+ * 模块：姿态标注实验切片预览路由（姿态标注预览 · 2026-12-27；多标注员结果列 2027-01-01；小集群 2027-01-02）
+ * 职责：GET /api/pose/clips 按 data_video 的 (segmentSeconds, petSize) 分组返回窗口与播放地址，并附带姿态标签清单、选中方案内按 clusterNo 升序的小集群列表（clusterId/clusterNo/startSeconds/endSeconds/clipCount，起止取 data_video 播放时间轴）、每窗 clusterId/clusterSeq、当前账号本人结果（labeler_N / slotNo / updatedAt）、nextSlot、filledSlots、五人窗口状态与多数/管理员终判标签，以及受 canViewOthersResults 限制的 otherAnnotations；GET 媒体流与首帧海报接口保持不变。
+ * 边界：只读 data_video / data_pose / pose_cluster / annotation_result / admin_annotation_result；逻辑窗口由 media/poseSegment.ts 用 ffmpeg 抽片，严禁把源视频整段返回前端；poster 只读磁盘已生成首帧；不写标注结果、不改集群；只向普通用户投影最终标签与本人票，不泄露其他四票/账号名；未分组旧/测试窗口 clusterId/clusterSeq 为 null，无集群时 clusters=[]。
+ * 关联：media/poseGroups.ts、media/poseClusters.ts、media/byteRange.ts、media/posePoster.ts、routes/pose-annotations.ts、auth/labelerSlot.ts、split/txt.ts（POSE_LABELS）、web AppPoseView.vue；ADR-0014、ADR-0017、ADR-0032。
  */
 import { createReadStream } from 'node:fs'
 import { stat } from 'node:fs/promises'
@@ -19,6 +19,7 @@ import { deriveAnnotationState } from '../auth/annotationState.ts'
 import { requireSessionUser } from '../auth/require-user.ts'
 import { prisma } from '../db/prisma.ts'
 import { parseByteRange } from '../media/byteRange.ts'
+import { summarizePoseClusters } from '../media/poseClusters.ts'
 import { ensurePoseSegment } from '../media/poseSegment.ts'
 import { posterPathForClip } from '../media/posePoster.ts'
 import {
@@ -112,7 +113,7 @@ export async function poseClipRoutes(app: FastifyInstance): Promise<void> {
         serverCache: 'none',
         source: 'postgresql',
       })
-      return { groups, selected: null, labels: POSE_LABELS, total: 0, items: [] }
+      return { groups, selected: null, labels: POSE_LABELS, clusters: [], total: 0, items: [] }
     }
 
     const itemsStarted = performance.now()
@@ -133,6 +134,9 @@ export async function poseClipRoutes(app: FastifyInstance): Promise<void> {
           take: 1,
           select: {
             txtId: true,
+            clusterId: true,
+            clusterSeq: true,
+            cluster: { select: { clusterNo: true } },
             annotationResult: {
               select: {
                 labeler1: true,
@@ -210,10 +214,27 @@ export async function poseClipRoutes(app: FastifyInstance): Promise<void> {
           })
         : []
     const adminBySource = new Map(adminResults.map((item) => [item.sourceId, item]))
+    // 选中方案内的小集群：起止用 data_video 播放时间轴（startSeconds/endSeconds），不用 epoch 的 data_pose.start_ms；未分组窗口不参与。
+    const clusters = summarizePoseClusters(
+      rows.flatMap((row) => {
+        const pose = row.dataPoses[0]
+        if (!pose || pose.clusterId === null || pose.clusterSeq === null || pose.cluster === null) return []
+        return [
+          {
+            clusterId: pose.clusterId,
+            clusterNo: pose.cluster.clusterNo,
+            startSeconds: row.startSeconds,
+            endSeconds: row.endSeconds,
+          },
+        ]
+      }),
+    )
     const items = rows.map((row, index) => {
       const version = versions[index] ?? { clipVersion: '0', posterVersion: '' }
       const result = row.dataPoses[0]?.annotationResult ?? null
       const sourceId = row.dataPoses[0]?.txtId ?? null
+      const clusterId = row.dataPoses[0]?.clusterId ?? null
+      const clusterSeq = row.dataPoses[0]?.clusterSeq ?? null
       const adminResult = sourceId !== null ? (adminBySource.get(sourceId) ?? null) : null
       // 以不可变 user_id 判断“我的列”，不依赖用户名；labeler_N_at 与 labeler_N_user_id 由 CHECK 保证同空同有。
       const ownSlot =
@@ -270,6 +291,10 @@ export async function poseClipRoutes(app: FastifyInstance): Promise<void> {
         endSeconds: row.endSeconds,
         segmentSeconds: row.segmentSeconds,
         petSize: row.petSize,
+        /** 所属姿态小集群；未分组旧/测试窗口为 null。 */
+        clusterId,
+        /** 集群内窗口序号 1–5；与 clusterId 同空同有。 */
+        clusterSeq,
         /** false = 逻辑窗口：文件是源视频，客户端用 startSeconds 作为片内偏移播放。 */
         materialized: row.materialized,
         offsetSeconds: row.materialized ? 0 : row.startSeconds,
@@ -293,6 +318,7 @@ export async function poseClipRoutes(app: FastifyInstance): Promise<void> {
       filter,
       groupsCount: groups.length,
       itemsCount: items.length,
+      clustersCount: clusters.length,
       labelsCount: POSE_LABELS.length,
       annotatedCount: items.filter((item) => item.filledSlots > 0).length,
       groupsDbMs,
@@ -300,7 +326,7 @@ export async function poseClipRoutes(app: FastifyInstance): Promise<void> {
       serverCache: 'none',
       source: 'postgresql',
     })
-    return { groups, selected, labels: POSE_LABELS, total: items.length, items }
+    return { groups, selected, labels: POSE_LABELS, clusters, total: items.length, items }
   })
 
   app.get('/api/pose/clips/:videoId/video', async (request, reply) => {

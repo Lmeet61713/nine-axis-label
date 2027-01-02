@@ -1,8 +1,8 @@
 /**
  * 模块：切分执行器恢复集成测试（CSV 切分可靠性 · 2027-01-02）
  * 职责：用真实 PostgreSQL + 本地 ffmpeg 直接调用 executePlan，覆盖正常执行/DB 已提交后重跑不重复、源快照改变安全失败、外来目标不被清理、部分数据库行保留现场并报 RECOVERY_PENDING；不经过 HTTP/登录，不调用 seedDevAccounts。
- * 边界：仅创建临时计划根、临时视频/输出与可识别 txtId 的 data_video/data_pose 行，测试后按 txtId 清理；不改 role/user/annotation_result；需先应用最新迁移。运行需用户确认，不在无确认时执行。
- * 关联：src/split/executor.ts、executionState.ts、planStore.ts、groups.ts、ADR-0021。
+ * 边界：仅创建临时计划根、临时视频/输出与可识别 txtId 的 data_video/data_pose 行，测试后按 txtId 清理并删除本次执行新建的空 pose_cluster；不改 role/user/annotation_result；需先应用最新迁移。运行需用户确认，不在无确认时执行。
+ * 关联：src/split/executor.ts、executionState.ts、planStore.ts、groups.ts、ADR-0021、ADR-0032。
  */
 import { spawnSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
@@ -58,10 +58,21 @@ async function cleanupFixture(fixture: Fixture): Promise<void> {
   await prisma.annotationResult.deleteMany({ where: { dataId: { in: fixture.txtIds } } }).catch(() => undefined)
   const poses = await prisma.dataPose.findMany({
     where: { txtId: { in: fixture.txtIds } },
-    select: { videoId: true },
+    select: { videoId: true, clusterId: true },
   }).catch(() => [])
+  const clusterIds = [...new Set(poses.map((pose) => pose.clusterId).filter((id): id is string => id !== null))]
   await prisma.dataPose.deleteMany({ where: { txtId: { in: fixture.txtIds } } }).catch(() => undefined)
   if (poses.length > 0) await prisma.dataVideo.deleteMany({ where: { videoId: { in: poses.map((pose) => pose.videoId) } } }).catch(() => undefined)
+  if (clusterIds.length > 0) {
+    const remaining = await prisma.dataPose.findMany({
+      where: { clusterId: { in: clusterIds } },
+      select: { clusterId: true },
+      distinct: ['clusterId'],
+    }).catch(() => [])
+    const used = new Set(remaining.map((pose) => pose.clusterId))
+    const emptyClusterIds = clusterIds.filter((id) => !used.has(id))
+    if (emptyClusterIds.length > 0) await prisma.poseCluster.deleteMany({ where: { clusterId: { in: emptyClusterIds } } }).catch(() => undefined)
+  }
   await rm(fixture.outputDir, { recursive: true, force: true }).catch(() => undefined)
   await rm(fixture.stagingDir, { recursive: true, force: true }).catch(() => undefined)
 }

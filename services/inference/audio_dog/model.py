@@ -4,6 +4,8 @@
 职责：在通过 audio_dog.assets 校验后加载仓库内模型；对 16 kHz 单声道波形按契约切窗，
      一次前向同时产出 base 768 维嵌入（冻结 12 层 BEATs 均值池化）、tuned 768 维嵌入
      （冻结前 6 层 + 微调后 6 层均值池化）、动物/物种门控概率与狗四分类概率，并记录分阶段耗时。
+      另提供 embedding-only 方法 extract_embeddings_only：只算被请求空间的 base/tuned 嵌入，
+      不计算/不输出动物门控、物种门控与四分类概率（segment 候选切分使用）。
 边界：仅本地 CPU/可选 CUDA 推理；不访问数据库、不起 HTTP 服务、不修改 services/inference/main.py；
      唯一允许的 torch.load(weights_only=False) 是已由 assets 校验 SHA-256 的本地 BEATs 文件，其余 checkpoint 全部 weights_only=True。
      不把模型输出当人工真值，不做业务阈值判定（0.40/0.70 仅为待校准初值）。
@@ -18,7 +20,7 @@ import platform
 import sys
 from pathlib import Path
 import time
-from typing import Any
+from typing import Any, Sequence
 
 import numpy as np
 import torch
@@ -77,6 +79,31 @@ class EmbeddingResult:
     @property
     def window_count(self) -> int:
         return len(self.plan)
+
+
+@dataclass(frozen=True)
+class EmbeddingOnlyResult:
+    """embedding-only 逐窗结果：仅含被请求空间的未归一化 float32 嵌入，不计算门控/四分类概率。"""
+
+    plan: tuple[WindowSpec, ...]
+    spaces: tuple[str, ...]
+    base: np.ndarray | None
+    tuned: np.ndarray | None
+    batch_size: int
+    duration_seconds: float
+    timings: dict[str, float]
+
+    @property
+    def window_count(self) -> int:
+        return len(self.plan)
+
+    def embeddings(self, space: str) -> np.ndarray:
+        """返回指定空间的逐窗未归一化嵌入；未请求该空间时报错，避免误用另一空间。"""
+        if space == "base" and self.base is not None:
+            return self.base
+        if space == "tuned" and self.tuned is not None:
+            return self.tuned
+        raise ValueError(f"space {space!r} was not computed; requested spaces: {list(self.spaces)}")
 
 
 def _sync(device: torch.device) -> None:
@@ -199,9 +226,18 @@ class AudioDogModel:
         self._metadata = self._build_metadata()
 
     @classmethod
-    def load(cls, model_dir: str | Path = DEFAULT_MODEL_DIR, *, device: str = "cpu") -> "AudioDogModel":
-        """校验资产 SHA-256 后加载共享 BEATs、门控与活跃狗头。"""
-        assets = load_and_verify_assets(model_dir)
+    def load(cls, model_dir: str | Path = DEFAULT_MODEL_DIR, *, device: str = "cpu", verified_assets: VerifiedAssets | None = None) -> "AudioDogModel":
+        """校验资产 SHA-256 后加载共享 BEATs、门控与活跃狗头。
+
+        verified_assets 可由调用方先用 assets.load_and_verify_assets 校验后传入，避免同一进程重复哈希校验
+        （segment 先校验资产算缓存 key，再在需要时加载模型）；仍只接受已校验的受管资产，不接受任意权重路径。
+        """
+        if verified_assets is not None:
+            if not isinstance(verified_assets, VerifiedAssets):
+                raise TypeError("verified_assets must be a VerifiedAssets instance")
+            assets = verified_assets
+        else:
+            assets = load_and_verify_assets(model_dir)
         device_value = torch.device(device)
         if device_value.type == "cuda" and not torch.cuda.is_available():
             raise ValueError("CUDA was requested but is not available in this Python environment")
@@ -496,6 +532,130 @@ class AudioDogModel:
             timings=timings,
         )
 
+    def extract_embeddings_only(
+        self,
+        waveform: np.ndarray,
+        *,
+        batch_size: int = 8,
+        spaces: Sequence[str] = ("base", "tuned"),
+    ) -> EmbeddingOnlyResult:
+        """embedding-only 逐窗前向：只计算请求空间（base/tuned）的 768 维嵌入，不跑门控/四分类头。
+
+        - spaces 可为 "base"、"tuned"、"base,tuned" 或序列；结果按请求顺序记录，绝不把两空间混算。
+        - 与 extract_embeddings 共用同一前向路径（共享前 6 层只算一次）；仅被请求的尾部/均值池化会执行。
+        - 不调用 species_gate/animal_gate/dog_head.predict_proba，不产生概率字段；timings 不含 gates/dog_head。
+        - 前向步骤与 extract_embeddings 保持逐行等价（测试对拍 base/tuned 输出一致），修改任一处需同步。
+        """
+        if isinstance(batch_size, bool) or not isinstance(batch_size, int) or batch_size <= 0:
+            raise ValueError("batch_size must be a positive integer")
+        if isinstance(spaces, str):
+            raw_spaces: tuple[str, ...] = tuple(part.strip() for part in spaces.split(",")) if spaces.strip() else ()
+        else:
+            raw_spaces = tuple(spaces)
+        if not raw_spaces:
+            raise ValueError("spaces must not be empty")
+        requested: list[str] = []
+        for space in raw_spaces:
+            if space not in ("base", "tuned"):
+                raise ValueError(f"unknown embedding space {space!r}; expected 'base' and/or 'tuned'")
+            if space in requested:
+                raise ValueError(f"duplicate embedding space {space!r}")
+            requested.append(space)
+        data = np.asarray(waveform, dtype=np.float32)
+        if data.ndim != 1 or data.size == 0:
+            raise ValueError(f"waveform must be a non-empty 1-D 16 kHz array, got shape {data.shape}")
+        if not np.isfinite(data).all():
+            raise ValueError("waveform must contain only finite samples")
+        plan = plan_windows(len(data))
+        window_matrix = slice_windows(data, plan)
+        windows_tensor = torch.from_numpy(window_matrix)  # CPU; BEATs preprocess (Kaldi fbank) runs on CPU
+        window_count = len(plan)
+        want_base = "base" in requested
+        want_tuned = "tuned" in requested
+        base_chunks: list[np.ndarray] = []
+        tuned_chunks: list[np.ndarray] = []
+        timings: dict[str, float] = {
+            "preprocess_seconds": 0.0,
+            "encoder_setup_seconds": 0.0,
+            "shared_layers_seconds": 0.0,
+        }
+        if want_base:
+            timings["base_tail_seconds"] = 0.0
+        if want_tuned:
+            timings["tuned_tail_seconds"] = 0.0
+        device = self.device
+        started = time.perf_counter()
+        for offset in range(0, window_count, batch_size):
+            chunk = windows_tensor[offset : offset + batch_size]
+            stage = time.perf_counter()
+            fbank = self.base_model.preprocess(chunk)  # (n, frames, 128), Kaldi fbank on CPU, deterministic (no grad)
+            _sync(device)
+            timings["preprocess_seconds"] += time.perf_counter() - stage
+            with torch.inference_mode():
+                stage = time.perf_counter()
+                features = fbank.unsqueeze(1).to(device)
+                features = self.base_model.patch_embedding(features)
+                features = features.flatten(2).transpose(1, 2)
+                features = self.base_model.layer_norm(features)
+                if self.base_model.post_extract_proj is not None:
+                    features = self.base_model.post_extract_proj(features)
+                features = self.base_model.dropout_input(features)
+                encoder = self.encoder
+                transformed = features + encoder.pos_conv(features.transpose(1, 2)).transpose(1, 2)
+                transformed = encoder.layer_norm(transformed)
+                x = transformed.transpose(0, 1)  # (seq, batch, 768)
+                _sync(device)
+                timings["encoder_setup_seconds"] += time.perf_counter() - stage
+                stage = time.perf_counter()
+                pos_bias = None
+                for layer in self.layers[: self.shared_layers]:
+                    x, _, pos_bias = layer(x, self_attn_padding_mask=None, need_weights=False, pos_bias=pos_bias)
+                shared_x = x
+                shared_pos_bias = pos_bias
+                _sync(device)
+                timings["shared_layers_seconds"] += time.perf_counter() - stage
+                if want_base:
+                    stage = time.perf_counter()
+                    base_x = shared_x
+                    base_pos_bias = shared_pos_bias
+                    for layer in self.layers[self.shared_layers :]:
+                        base_x, _, base_pos_bias = layer(base_x, self_attn_padding_mask=None, need_weights=False, pos_bias=base_pos_bias)
+                    base_embeddings = base_x.transpose(0, 1).mean(dim=1)  # (n, 768) == BeatsEncoder.encode
+                    _sync(device)
+                    timings["base_tail_seconds"] += time.perf_counter() - stage
+                if want_tuned:
+                    stage = time.perf_counter()
+                    tuned_x = self.dog_head.run_tail(shared_x, shared_pos_bias)
+                    tuned_embeddings = tuned_x.mean(dim=0)  # (n, 768) == TunedLinear.encode
+                    _sync(device)
+                    timings["tuned_tail_seconds"] += time.perf_counter() - stage
+            if want_base:
+                base_chunks.append(base_embeddings.detach().to(torch.float32).cpu().numpy())
+            if want_tuned:
+                tuned_chunks.append(tuned_embeddings.detach().to(torch.float32).cpu().numpy())
+        timings["total_forward_seconds"] = time.perf_counter() - started
+        base_matrix = np.concatenate(base_chunks, axis=0).astype(np.float32, copy=False) if want_base else None
+        tuned_matrix = np.concatenate(tuned_chunks, axis=0).astype(np.float32, copy=False) if want_tuned else None
+        expected_shape = (window_count, FEATURE_DIM)
+        for name, matrix in (("base", base_matrix), ("tuned", tuned_matrix)):
+            if matrix is None:
+                continue
+            if matrix.shape != expected_shape:
+                raise ValueError(f"unexpected {name} embedding shape: expected {expected_shape}, got {matrix.shape}")
+            if not np.isfinite(matrix).all():
+                raise ValueError(f"{name} embeddings contain non-finite values")
+        rounded_timings = {key: round(value, 6) for key, value in timings.items()}
+        rounded_timings["windows_per_second"] = round(window_count / max(timings["total_forward_seconds"], 1e-9), 3)
+        return EmbeddingOnlyResult(
+            plan=plan,
+            spaces=tuple(requested),
+            base=base_matrix,
+            tuned=tuned_matrix,
+            batch_size=batch_size,
+            duration_seconds=len(data) / SAMPLE_RATE_HZ,
+            timings=rounded_timings,
+        )
+
     @staticmethod
     def _prob_dict(labels: tuple[str, ...], values: np.ndarray) -> dict[str, float]:
         return {label: float(values[index]) for index, label in enumerate(labels)}
@@ -551,5 +711,6 @@ class AudioDogModel:
 __all__ = [
     "AudioDogModel",
     "EmbeddingResult",
+    "EmbeddingOnlyResult",
     "VENDOR_BEATS_DIR",
 ]

@@ -1,8 +1,8 @@
 <!--
-  模块：姿态标注页（/app/pose，姿态标注预览 + 基础标注 · 2026-12-27 / 2026-12-31；多标注员结果列 2027-01-01）
-  职责：读取 /api/pose/clips 的窗口并三路 video 轮换预热；右侧面板选择 9 个姿态标签提交，写入当前账号按 user_id 归属的槽位；提交成功后自动进入下一段，并显示本人标注、最近修改 token、已填人数、五人多数/抄送/管理员终判状态。
-  边界：每次只持有当前与后两段三片；标签清单与状态全部来自接口；任何 can_label 账号可写，窗满 5 票后标签与提交均冻结；编辑时必须携带接口返回的 updatedAt 作 expectedUpdatedAt，冲突时刷新；不做草稿/自动保存、审核返工或任务分配。
-  关联：poseClips.ts、stores/auth.ts、router/index.ts、apps/api/src/routes/pose-clips.ts、apps/api/src/routes/pose-annotations.ts、apps/api/src/auth/labelerSlot.ts；ADR-0014、ADR-0017。
+  模块：姿态标注页（/app/pose，姿态标注预览 + 基础标注 · 2026-12-27 / 2026-12-31；多标注员结果列 2027-01-01；小集群 2027-01-02）
+  职责：读取 /api/pose/clips 的窗口与小集群列表并三路 video 轮换预热；当前方案展示集群列表与标注进度，点击集群手动切换；上一段/下一段、预热与提交后自动前进只在当前集群内，到边界禁用且不自动跳集群；右侧面板选择 9 个姿态标签提交，写入当前账号按 user_id 归属的槽位，并显示本人标注、最近修改 token、已填人数、五人多数/抄送/管理员终判状态。
+  边界：每次只持有当前与后两段三片；标签清单、集群与状态全部来自接口，前端不重排/重建集群；任何 can_label 账号可写，窗满 5 票后标签与提交均冻结；编辑时必须携带接口返回的 updatedAt 作 expectedUpdatedAt，冲突时刷新；无集群（未分组旧/测试数据）保持全列表线性导航；不做草稿/自动保存、审核返工或任务分配。
+  关联：poseClips.ts、stores/auth.ts、router/index.ts、apps/api/src/routes/pose-clips.ts、apps/api/src/routes/pose-annotations.ts、apps/api/src/auth/labelerSlot.ts；ADR-0014、ADR-0017、ADR-0032。
 -->
 <script setup lang="ts">
 import axios from 'axios'
@@ -12,11 +12,24 @@ import { http } from '../api/http'
 import {
   posePetSizeText,
   type PoseAnnotationSaved,
+  type PoseCluster,
   type PoseClipGroup,
   type PoseClipItem,
   type PoseClipsResponse,
 } from '../poseClips'
 import { useAuthStore } from '../stores/auth'
+
+/** 前端导航用的集群视图：聚合当前方案窗口与集群内顺序；不发起额外请求。 */
+interface ClusterNavigationGroup {
+  key: string
+  clusterId: string | null
+  clusterNo: number | null
+  startSeconds: number
+  endSeconds: number
+  clipCount: number
+  /** clips 数组下标，已分组集群按 clusterSeq 升序（同值按 videoId），未分组按播放时间升序。 */
+  indices: number[]
+}
 
 const auth = useAuthStore()
 const canLabel = computed(() => auth.user?.permissions.canLabel === true)
@@ -67,6 +80,7 @@ watch(
 const groups = ref<PoseClipGroup[]>([])
 const selectedKey = ref('')
 const clips = ref<PoseClipItem[]>([])
+const clusters = ref<PoseCluster[]>([])
 const currentIndex = ref(0)
 const pageLoading = ref(true)
 const pageError = ref('')
@@ -113,8 +127,84 @@ const schemeText = computed(() =>
     ? `${selectedGroup.value.segmentSeconds} 秒 · ${posePetSizeText(selectedGroup.value.petSize)}`
     : '未选择方案',
 )
-const canGoPrevious = computed(() => currentIndex.value > 0 && !groupLoading.value)
-const canGoNext = computed(() => currentIndex.value < clips.value.length - 1 && !groupLoading.value)
+/** 有集群数据时进入“集群内导航”；无集群（未分组旧/测试数据）保持原全列表线性导航。 */
+const clustered = computed(() => clusters.value.length > 0)
+const clusterGroups = computed<ClusterNavigationGroup[]>(() => {
+  if (clusters.value.length === 0) return []
+  const knownIds = new Set(clusters.value.map((cluster) => cluster.clusterId))
+  const entriesByCluster = new Map<string, { index: number; seq: number; videoId: number }[]>()
+  for (const cluster of clusters.value) entriesByCluster.set(cluster.clusterId, [])
+  const ungrouped: { index: number; startSeconds: number; videoId: number }[] = []
+  clips.value.forEach((clip, index) => {
+    if (clip.clusterId !== null && knownIds.has(clip.clusterId)) {
+      entriesByCluster.get(clip.clusterId)?.push({
+        index,
+        seq: clip.clusterSeq ?? Number.MAX_SAFE_INTEGER,
+        videoId: clip.videoId,
+      })
+    } else {
+      ungrouped.push({ index, startSeconds: clip.startSeconds, videoId: clip.videoId })
+    }
+  })
+  const groups: ClusterNavigationGroup[] = clusters.value.map((cluster) => {
+    const entries = entriesByCluster.get(cluster.clusterId) ?? []
+    entries.sort((left, right) => left.seq - right.seq || left.videoId - right.videoId)
+    return {
+      key: `cluster:${cluster.clusterId}`,
+      clusterId: cluster.clusterId,
+      clusterNo: cluster.clusterNo,
+      startSeconds: cluster.startSeconds,
+      endSeconds: cluster.endSeconds,
+      clipCount: cluster.clipCount,
+      indices: entries.map((entry) => entry.index),
+    }
+  })
+  if (ungrouped.length > 0) {
+    // 混合数据兜底：已分组方案中偶有未分组旧窗时收进“未分组”，避免无法浏览；纯未分组方案仍走线性模式。
+    ungrouped.sort((left, right) => left.startSeconds - right.startSeconds || left.videoId - right.videoId)
+    groups.push({
+      key: 'ungrouped',
+      clusterId: null,
+      clusterNo: null,
+      startSeconds: Math.min(...ungrouped.map((entry) => entry.startSeconds)),
+      endSeconds: Math.max(...ungrouped.map((entry) => clips.value[entry.index]?.endSeconds ?? entry.startSeconds)),
+      clipCount: ungrouped.length,
+      indices: ungrouped.map((entry) => entry.index),
+    })
+  }
+  return groups
+})
+const activeClusterGroup = computed<ClusterNavigationGroup | null>(() => {
+  if (!clustered.value) return null
+  const index = currentIndex.value
+  return clusterGroups.value.find((group) => group.indices.includes(index)) ?? null
+})
+/** 线性模式为全列表下标；集群模式只含当前集群内窗口，到边界即停，不跨集群。 */
+const navigationIndices = computed<number[]>(() => {
+  if (!clustered.value) return clips.value.map((_clip, index) => index)
+  return activeClusterGroup.value?.indices ?? clips.value.map((_clip, index) => index)
+})
+const navigationPosition = computed(() => navigationIndices.value.indexOf(currentIndex.value))
+const canGoPrevious = computed(() => !groupLoading.value && navigationPosition.value > 0)
+const canGoNext = computed(() => {
+  if (groupLoading.value) return false
+  const position = navigationPosition.value
+  return position >= 0 && position < navigationIndices.value.length - 1
+})
+const clusterPosition = computed(() => (navigationPosition.value >= 0 ? navigationPosition.value + 1 : 0))
+const clusterTotal = computed(() => navigationIndices.value.length)
+const playerCountText = computed(() => {
+  if (clustered.value && activeClusterGroup.value) {
+    return `${clusterTitle(activeClusterGroup.value)} · 片段 ${String(clusterPosition.value).padStart(2, '0')} / ${String(clusterTotal.value).padStart(2, '0')}`
+  }
+  return `片段 ${String(currentIndex.value + 1).padStart(2, '0')} / ${String(clips.value.length).padStart(2, '0')}`
+})
+const positionCaption = computed(() => {
+  if (clustered.value && activeClusterGroup.value) {
+    return `${clusterTitle(activeClusterGroup.value)} · 第 ${clusterPosition.value} / ${clusterTotal.value} 段`
+  }
+  return `第 ${currentIndex.value + 1} / ${clips.value.length} 段`
+})
 const annotatedCount = computed(() => clips.value.filter((clip) => clip.annotation !== null).length)
 const groupTotal = computed(() => clips.value.length)
 /** 我的标注（可改标签）；本账号对应的 labeler_N 列为空时为 null。 */
@@ -135,6 +225,34 @@ const saveDisabled = computed(
 
 function groupLabel(group: PoseClipGroup): string {
   return `${group.segmentSeconds} 秒 · ${posePetSizeText(group.petSize)}（${group.clipCount} 段）`
+}
+
+function clusterTitle(group: Pick<ClusterNavigationGroup, 'clusterNo'>): string {
+  return group.clusterNo === null ? '未分组' : `集群 ${group.clusterNo}`
+}
+
+/** 集群“已完成”沿用现有 annotation 口径（当前账号已标注窗口数）；五票已满数另按 filledSlots 口径仅用于提示。 */
+function clusterCompletedCount(group: ClusterNavigationGroup): number {
+  return group.indices.reduce((count, index) => {
+    const clip = clips.value[index]
+    return count + (clip && clip.annotation !== null ? 1 : 0)
+  }, 0)
+}
+
+function clusterFullCount(group: ClusterNavigationGroup): number {
+  return group.indices.reduce((count, index) => {
+    const clip = clips.value[index]
+    return count + (clip && clip.filledSlots >= 5 ? 1 : 0)
+  }, 0)
+}
+
+function clusterProgressWidth(group: ClusterNavigationGroup): string {
+  if (group.indices.length === 0) return '0%'
+  return `${Math.round((clusterCompletedCount(group) / group.indices.length) * 100)}%`
+}
+
+function clusterTooltip(group: ClusterNavigationGroup): string {
+  return `${clusterTitle(group)} · ${formatSeconds(group.startSeconds)} – ${formatSeconds(group.endSeconds)} 秒 · 当前账号已完成 ${clusterCompletedCount(group)} / ${group.indices.length} · 五票已满 ${clusterFullCount(group)} / ${group.indices.length}`
 }
 
 function formatSeconds(value: number): string {
@@ -163,6 +281,7 @@ function resetClipView(): void {
   pauseAllVideos()
   clearAdvanceTimer()
   clips.value = []
+  clusters.value = []
   currentIndex.value = 0
   videoLoading.value = false
   videoError.value = ''
@@ -184,6 +303,7 @@ function applyResponse(data: PoseClipsResponse): void {
   selectedKey.value = data.selected?.key ?? ''
   labelOptions.value = data.labels
   clips.value = data.items
+  clusters.value = data.clusters ?? []
   currentIndex.value = 0
   groupError.value = ''
   videoError.value = ''
@@ -199,8 +319,14 @@ function applyResponse(data: PoseClipsResponse): void {
   pendingSlot.value = 0
   loadingSlot.value = 0
   slotReady.value = [false, false, false]
-  slotSrc.value = [first.playUrl, data.items[1]?.playUrl ?? '', data.items[2]?.playUrl ?? '']
-  slotPoster.value = [first.posterUrl, data.items[1]?.posterUrl ?? '', data.items[2]?.posterUrl ?? '']
+  // 初始三路预热也只装当前集群内后续窗口（无集群时即全列表后续窗口），避免跨集群预加载。
+  const warmIndices = navigationIndices.value
+  const warmPosition = warmIndices.indexOf(currentIndex.value)
+  const aheadIndices = warmPosition >= 0 ? warmIndices.slice(warmPosition + 1, warmPosition + 1 + WARM_AHEAD) : []
+  const second = aheadIndices[0] !== undefined ? data.items[aheadIndices[0]] : undefined
+  const third = aheadIndices[1] !== undefined ? data.items[aheadIndices[1]] : undefined
+  slotSrc.value = [first.playUrl, second?.playUrl ?? '', third?.playUrl ?? '']
+  slotPoster.value = [first.posterUrl, second?.posterUrl ?? '', third?.posterUrl ?? '']
   videoLoading.value = true
 }
 
@@ -257,12 +383,27 @@ function retryCurrentGroup(): void {
 function moveClip(offset: -1 | 1): void {
   if (groupLoading.value || clips.value.length === 0) return
   clearAdvanceTimer()
-  const nextIndex = currentIndex.value + offset
-  if (nextIndex < 0 || nextIndex >= clips.value.length) return
+  const position = navigationPosition.value
+  if (position < 0) return
+  const nextIndex = navigationIndices.value[position + offset]
+  if (nextIndex === undefined) return
   switchStartedAt = performance.now()
   lastSwitchMs.value = null
   currentIndex.value = nextIndex
   activateClip(nextIndex)
+}
+
+/** 手动切换集群：只跳到目标集群首窗并取消待执行的自动前进；不自动跨集群。 */
+function selectCluster(group: ClusterNavigationGroup): void {
+  if (groupLoading.value) return
+  if (activeClusterGroup.value?.key === group.key) return
+  const targetIndex = group.indices[0]
+  if (targetIndex === undefined) return
+  clearAdvanceTimer()
+  switchStartedAt = performance.now()
+  lastSwitchMs.value = null
+  currentIndex.value = targetIndex
+  activateClip(targetIndex)
 }
 
 function clearAdvanceTimer(): void {
@@ -291,6 +432,7 @@ async function submitAnnotation(): Promise<void> {
   const clip = currentClip.value
   const label = selectedLabel.value
   if (!canAnnotate.value || !clip || label === null || saveDisabled.value) return
+  const submittedVideoId = clip.videoId
   saving.value = true
   saveError.value = ''
   saveNotice.value = ''
@@ -314,20 +456,24 @@ async function submitAnnotation(): Promise<void> {
     clip.voteState = response.data.voteState
     clip.finalLabel = response.data.finalLabel
     clip.finalizedBy = response.data.finalizedBy
-    let outcome = ''
-    if (response.data.voteState === 'confused') outcome = ' · 五票无多数，已抄送管理员'
-    else if (response.data.voteState === 'final' && response.data.finalLabel) {
-      outcome = ` · 多数定稿：${response.data.finalLabel}`
-    } else if (response.data.voteState === 'resolved' && response.data.finalLabel) {
-      outcome = ` · 管理员终判：${response.data.finalLabel}`
-    }
-    saveNotice.value = `已保存：${response.data.label} · labeler_${response.data.slotNo}${outcome}`
-    if (canGoNext.value) {
-      clearAdvanceTimer()
-      advanceTimer = window.setTimeout(() => {
-        advanceTimer = null
-        moveClip(1)
-      }, 260)
+    // 保存期间用户可能已手动切换集群/窗口或方案：只在仍停留于本次提交窗口时提示并自动前进，且自动前进仍受集群边界约束。
+    if (currentClip.value?.videoId === submittedVideoId) {
+      let outcome = ''
+      if (response.data.voteState === 'confused') outcome = ' · 五票无多数，已抄送管理员'
+      else if (response.data.voteState === 'final' && response.data.finalLabel) {
+        outcome = ` · 多数定稿：${response.data.finalLabel}`
+      } else if (response.data.voteState === 'resolved' && response.data.finalLabel) {
+        outcome = ` · 管理员终判：${response.data.finalLabel}`
+      }
+      saveNotice.value = `已保存：${response.data.label} · labeler_${response.data.slotNo}${outcome}`
+      if (canGoNext.value) {
+        clearAdvanceTimer()
+        advanceTimer = window.setTimeout(() => {
+          advanceTimer = null
+          if (currentClip.value?.videoId !== submittedVideoId) return
+          moveClip(1)
+        }, 260)
+      }
     }
   } catch (error) {
     const message = errorMessage(error, '保存标注失败，请稍后重试。')
@@ -438,8 +584,13 @@ function recordSwitch(clip: PoseClipItem, warmed: boolean): void {
 /** 把后面两段装进空闲槽预热（下载并解码首帧）；不播放，不影响正在看的一段。 */
 function warmNextClip(): void {
   const used = new Set<number>([activeSlot.value])
+  const list = navigationIndices.value
+  const position = list.indexOf(currentIndex.value)
+  if (position < 0) return
   for (let ahead = 1; ahead <= WARM_AHEAD; ahead += 1) {
-    const clip = clips.value[currentIndex.value + ahead]
+    const index = list[position + ahead]
+    if (index === undefined) break
+    const clip = clips.value[index]
     if (!clip) continue
     const existing = slotSrc.value.findIndex((src, i) => i !== activeSlot.value && src === clip.playUrl)
     if (existing >= 0) {
@@ -519,7 +670,7 @@ onBeforeUnmount(() => {
         <p class="eyebrow"><span class="eyebrow-dot" aria-hidden="true" />POSE ANNOTATION · 姿态标注</p>
         <h1 id="pose-title">姿态视频标注</h1>
         <p class="page-lead">
-          逐段查看姿态窗口并给出标签；同一窗口最多五位不同标注员各写一列，提交后自动进入下一段；满五位冻结，按众数定稿或抄送管理员。
+          逐段查看姿态窗口并给出标签；同一窗口最多五位不同标注员各写一列。每 5 个连续窗口组成一个小集群，上一段/下一段与提交后自动前进只在当前集群内，到边界停住；满五位冻结，按众数定稿或抄送管理员。
         </p>
       </div>
       <div class="heading-side">
@@ -569,7 +720,7 @@ onBeforeUnmount(() => {
             </svg>
           </div>
         </div>
-        <p id="scheme-hint" class="toolbar-hint">按「秒数 · 体型」分组，同一时刻只查看一组窗口。</p>
+        <p id="scheme-hint" class="toolbar-hint">{{ clustered ? '按「秒数 · 体型」分组；每 5 个连续窗口为一个小集群，导航只在当前集群内。' : '按「秒数 · 体型」分组，同一时刻只查看一组窗口。' }}</p>
         <p v-if="!groupLoading && clips.length > 0" class="toolbar-progress">
           本组已标注 <strong>{{ annotatedCount }}</strong> / {{ groupTotal }}
         </p>
@@ -596,11 +747,46 @@ onBeforeUnmount(() => {
         <p>换一个切分方案，或等待新的切片完成导入。</p>
       </section>
 
-      <div v-else-if="currentClip" class="pose-workspace">
+      <template v-else-if="currentClip">
+        <section v-if="clustered" class="cluster-nav" aria-labelledby="cluster-nav-title">
+          <div class="cluster-nav-head">
+            <div>
+              <p class="panel-kicker">CLUSTER NAVIGATION</p>
+              <h2 id="cluster-nav-title" class="cluster-nav-title">小集群</h2>
+            </div>
+            <p class="cluster-nav-hint">每 5 个连续窗口一组；点击手动切换，上一段/下一段与自动前进只在当前集群内。</p>
+          </div>
+          <div class="cluster-list" role="group" aria-label="当前方案的小集群">
+            <button
+              v-for="group in clusterGroups"
+              :key="group.key"
+              type="button"
+              class="cluster-chip"
+              :class="{ 'is-active': activeClusterGroup?.key === group.key }"
+              :disabled="groupLoading || group.indices.length === 0"
+              :aria-pressed="activeClusterGroup?.key === group.key"
+              :title="clusterTooltip(group)"
+              @click="selectCluster(group)"
+            >
+              <span class="cluster-chip-head">
+                <span class="cluster-chip-name">{{ clusterTitle(group) }}</span>
+                <span class="cluster-chip-range">{{ formatSeconds(group.startSeconds) }} – {{ formatSeconds(group.endSeconds) }} 秒</span>
+              </span>
+              <span class="cluster-chip-progress">
+                <span>已完成 {{ clusterCompletedCount(group) }} / {{ group.indices.length }}</span>
+                <span class="cluster-chip-bar" aria-hidden="true">
+                  <span :style="{ width: clusterProgressWidth(group) }" />
+                </span>
+              </span>
+            </button>
+          </div>
+        </section>
+
+        <div class="pose-workspace">
         <div class="player-card">
           <div class="player-topline">
             <span class="player-tag"><span class="live-dot" aria-hidden="true" />EXPERIMENT CLIP</span>
-            <span class="player-count">片段 {{ String(currentIndex + 1).padStart(2, '0') }} / {{ String(clips.length).padStart(2, '0') }}</span>
+            <span class="player-count">{{ playerCountText }}</span>
           </div>
 
           <div class="player-stage" role="region" aria-label="姿态视频播放器">
@@ -652,7 +838,7 @@ onBeforeUnmount(() => {
             </button>
             <div class="player-caption" aria-live="polite">
               <strong>{{ schemeText }}</strong>
-              <span>第 {{ currentIndex + 1 }} / {{ clips.length }} 段</span>
+              <span>{{ positionCaption }}</span>
             </div>
             <button type="button" class="nav-button" :disabled="!canGoNext" @click="moveClip(1)">
               下一段
@@ -686,6 +872,10 @@ onBeforeUnmount(() => {
             <div>
               <dt>当前方案</dt>
               <dd>{{ schemeText }} · {{ clips.length }} 段</dd>
+            </div>
+            <div v-if="clustered && activeClusterGroup">
+              <dt>所属集群</dt>
+              <dd>{{ clusterTitle(activeClusterGroup) }} · 第 {{ clusterPosition }} / {{ clusterTotal }} 段</dd>
             </div>
             <div>
               <dt>源视频</dt>
@@ -780,7 +970,8 @@ onBeforeUnmount(() => {
             </button>
           </div>
         </aside>
-      </div>
+        </div>
+      </template>
     </template>
   </section>
 </template>
@@ -991,6 +1182,139 @@ h1 {
   color: #2f5c48;
   font-family: var(--mono);
   font-size: 12px;
+}
+
+/* 小集群导航：无集群（未分组旧/测试数据）时不渲染，保持原全列表线性模式。 */
+.cluster-nav {
+  margin-bottom: 16px;
+  padding: 14px 16px 16px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: rgba(255, 254, 249, 0.82);
+  box-shadow: 0 8px 22px rgba(39, 75, 59, 0.04);
+}
+
+.cluster-nav-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 8px 18px;
+  flex-wrap: wrap;
+}
+
+.cluster-nav-title {
+  margin-top: 5px;
+  font-size: 18px;
+  line-height: 1.35;
+}
+
+.cluster-nav-hint {
+  margin: 0;
+  color: #7a8f82;
+  font-size: 11.5px;
+  line-height: 1.6;
+}
+
+.cluster-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
+  gap: 8px;
+  margin-top: 11px;
+}
+
+.cluster-chip {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+  padding: 9px 11px 10px;
+  border: 1px solid rgba(77, 119, 98, 0.2);
+  border-radius: 11px;
+  background: #fbfdf8;
+  color: #33523f;
+  font-family: var(--sans);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease, box-shadow 0.14s ease, transform 0.14s ease;
+}
+
+.cluster-chip:hover:not(:disabled) {
+  border-color: rgba(77, 119, 98, 0.45);
+  background: #f3faf4;
+  transform: translateY(-1px);
+}
+
+.cluster-chip.is-active {
+  border-color: #4f9378;
+  background: #e8f5ec;
+  box-shadow: 0 0 0 2px rgba(79, 147, 120, 0.14);
+}
+
+.cluster-chip:focus-visible {
+  outline: 2px solid #4f9378;
+  outline-offset: 2px;
+}
+
+.cluster-chip:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.cluster-chip-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.cluster-chip-name {
+  flex: none;
+  color: #24503c;
+  font-family: var(--serif);
+  font-size: 13.5px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+.cluster-chip.is-active .cluster-chip-name {
+  color: #1c4735;
+}
+
+.cluster-chip-range {
+  overflow: hidden;
+  color: #7b8f83;
+  font-family: var(--mono);
+  font-size: 9.5px;
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cluster-chip-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  color: #617d6d;
+  font-family: var(--mono);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+.cluster-chip-bar {
+  display: block;
+  overflow: hidden;
+  height: 3px;
+  border-radius: 999px;
+  background: rgba(77, 119, 98, 0.14);
+}
+
+.cluster-chip-bar > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: #7ebda4;
+  transition: width 0.2s ease;
 }
 
 .state-card {
@@ -1679,6 +2003,18 @@ h1 {
     min-width: 0;
   }
 
+  .cluster-nav {
+    padding: 12px 12px 13px;
+  }
+
+  .cluster-nav-hint {
+    font-size: 11px;
+  }
+
+  .cluster-list {
+    grid-template-columns: repeat(auto-fill, minmax(146px, 1fr));
+  }
+
   .player-topline {
     padding: 11px 13px;
     font-size: 8.5px;
@@ -1732,8 +2068,13 @@ h1 {
 @media (prefers-reduced-motion: reduce) {
   .action-button,
   .nav-button,
+  .cluster-chip,
   .label-chip,
   .annotation-submit {
+    transition: none;
+  }
+
+  .cluster-chip-bar > span {
     transition: none;
   }
 

@@ -1,15 +1,16 @@
 /**
  * 模块：前端路由与登录态守卫（T02 + T04 + T05 内部首页 + 个人主页第一版）
- * 职责：定义公开 `/`、`/login`、`/scaffold` 与登录后 `/app` 内部壳、三栏目（姿态标注为真实视频预览页）、抄送处理页、超管审计记录页、个人主页、权限总览与离线导入页子路由；首次需要时恢复会话、拦截未登录内部访问、已登录访问登录页时按安全 redirect 跳转。
- * 边界：守卫只做前端页面访问控制和站内 redirect 过滤；不替代后端鉴权，不按角色拆分页面，也不包含超管建号页；业务数据仍由 API 校验。
- * 关联：stores/auth.ts、authRedirect.ts、appSections.ts、components/AppShell.vue、views/AppAuditView.vue；开发登录（2026-12-22）、个人主页第一版（2026-12-23）、审计记录页（2027-01-02 ADR-0026）。
+ * 职责：定义公开 `/`、`/login`、`/scaffold` 与登录后 `/app` 内部壳、三栏目（姿态标注为真实视频预览页、音频标注为超管音频候选工作台）、抄送处理页、超管审计记录页、超管账号管理页、个人主页、权限总览与离线导入页子路由；首次需要时恢复会话、拦截未登录内部访问、已登录访问登录页时按安全 redirect 跳转。
+ * 边界：守卫只做前端页面访问控制和站内 redirect 过滤；不替代后端鉴权，不按角色拆分页面；账号管理页仅 canManageUsers 可用、越权由页面与 API 双重拒绝；业务数据仍由 API 校验。
+ * 关联：stores/auth.ts、authRedirect.ts、appSections.ts、components/AppShell.vue、views/AppAuditView.vue、views/AppAccountsView.vue；开发登录（2026-12-22）、个人主页第一版（2026-12-23）、审计记录页（2027-01-02 ADR-0026）、账号管理（2027-01-02 ADR-0033）。
  */
 import { createRouter, createWebHistory } from 'vue-router'
 import { resolveAuthRedirect } from '../authRedirect'
 import AppShell from '../components/AppShell.vue'
 import { useAuthStore } from '../stores/auth'
 import AppAboutView from '../views/AppAboutView.vue'
-import AppAnnotationView from '../views/AppAnnotationView.vue'
+import AppAccountsView from '../views/AppAccountsView.vue'
+import AppAudioView from '../views/AppAudioView.vue'
 import AppAuditView from '../views/AppAuditView.vue'
 import AppDataImportView from '../views/AppDataImportView.vue'
 import AppHomeView from '../views/AppHomeView.vue'
@@ -72,9 +73,8 @@ const router = createRouter({
         {
           path: 'audio',
           name: 'app-audio',
-          component: AppAnnotationView,
-          props: { kind: 'audio' },
-          meta: { title: '音频标注 · 宠派智能科技' },
+          component: AppAudioView,
+          meta: { title: '音频候选工作台 · 宠派智能科技' },
         },
         {
           path: 'profile',
@@ -93,6 +93,12 @@ const router = createRouter({
           name: 'app-audit',
           component: AppAuditView,
           meta: { title: '审计记录 · 宠派智能科技' },
+        },
+        {
+          path: 'accounts',
+          name: 'app-accounts',
+          component: AppAccountsView,
+          meta: { title: '账号管理 · 宠派智能科技' },
         },
         {
           path: 'profile/permissions',

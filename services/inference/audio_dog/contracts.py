@@ -39,6 +39,8 @@ ANIMAL_LABELS_ZH = {"animal": "动物声", "non_animal": "非动物声"}
 BASE_EMBEDDING_ID = "beats-as2m-frozen-12l-mean-768-v1"
 TUNED_EMBEDDING_ID = "dog-v2-beats6-tuned-12l-mean-768-v1"
 EMBEDDING_DIM = FEATURE_DIM
+# segment 的 embedding-only 前向/评分口径版本；前向代码或窗口换算语义变化时递增，用于分数缓存失效。
+EMBEDDING_ONLY_PIPELINE_VERSION = "audio-dog-embedding-only-v1"
 
 
 @dataclass(frozen=True)
@@ -178,6 +180,7 @@ __all__ = [
     "DOG_LABELS",
     "DOG_LABELS_ZH",
     "EMBEDDING_DIM",
+    "EMBEDDING_ONLY_PIPELINE_VERSION",
     "FEATURE_DIM",
     "HOP_SAMPLES",
     "HOP_SECONDS",

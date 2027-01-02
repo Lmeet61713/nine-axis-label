@@ -3,6 +3,7 @@
 模块名：audio_dog.cli
 职责：提供可复跑的 ``verify-assets``、``analyze``、``pairwise``、``score-refs`` 子命令；
      输出 JSON/JSONL、可选 CSV，记录模型哈希、逐窗嵌入/概率与分阶段耗时；支持临时参考集标记与重叠告警。
+      另提供 ``segment`` 子命令：embedding-only 相似度 + 固定候选规则，输出 API 友好的候选 JSON 与可选逐窗分数缓存。
 边界：纯本地 CLI；不访问数据库、不起 HTTP 服务、不修改 services/inference/main.py；
      不设置正式阈值、不写人工标注、不把真实视频/音频复制进仓库；临时参考集明确标记为非正式。
 关联：docs/PRD/PRD_音频标注系统_核心功能模块方案_v0.2.md §4.2/§4.3；docs/音频Phase0-模型相似度实验.md
@@ -603,6 +604,43 @@ def cmd_score_refs(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_segment(args: argparse.Namespace) -> int:
+    """音频候选切分：仅 embedding 相似度 + 固定候选规则；不读 CSV、不写数据库、不自动发布。"""
+    from .segment import SegmentRequest, run_segment
+
+    device = args.segment_device if getattr(args, "segment_device", None) is not None else args.device
+    model_dir = getattr(args, "segment_model_dir", None) or args.model_dir
+    threads = args.segment_threads if getattr(args, "segment_threads", None) is not None else args.threads
+    request = SegmentRequest(
+        inputs=tuple(args.inputs),
+        references_manifest=args.references_manifest,
+        spaces=args.spaces,
+        low_threshold=args.low_threshold,
+        high_threshold=args.high_threshold,
+        min_interval_ms=args.min_interval_ms,
+        max_interval_ms=args.max_interval_ms,
+        max_gap_ms=args.max_gap_ms,
+        scores_cache_dir=args.scores_cache_dir,
+        device=device,
+        batch_size=args.batch_size,
+        threads=threads,
+        model_dir=model_dir,
+    )
+    payload = run_segment(request)
+    try:
+        _emit_json(payload, args.out)
+    except OSError as exc:
+        raise CliError(f"cannot write output {args.out!r}: {exc}") from exc
+    summary = payload["summary"]
+    lookup_total = summary["cache_hits"] + summary["cache_misses"]
+    _info(
+        f"segment: {summary['source_count']} source file(s), {summary['entry_count']} source+space entries, "
+        f"{summary['candidate_count']} candidate(s), cache {summary['cache_hits']}/{lookup_total} hit(s), "
+        f"{summary['error_count']} error(s), model_loaded={payload['model_loaded']} in {payload['elapsed_seconds']:.2f} s"
+    )
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m audio_dog",
@@ -646,6 +684,27 @@ def build_parser() -> argparse.ArgumentParser:
     score.add_argument("--reference-set-status", choices=("temporary", "official"), default="temporary", help="参考集状态；默认 temporary（非正式）")
     score.add_argument("--reference-set-label", default=None, help="参考集说明文字（默认按状态生成）")
     score.set_defaults(func=cmd_score_refs)
+
+    segment = sub.add_parser(
+        "segment",
+        help="按 embedding 相似度生成候选区间（仅 embedding 前向；不计算门控/四分类；不自动发布）",
+        description="用临时/正式参考集对输入文件/文件夹逐窗打分并生成候选区间；不读取 CSV、不写数据库、不自动发布。",
+    )
+    segment.add_argument("inputs", nargs="+", help="音频/视频文件或文件夹（目录递归仅收媒体后缀；不读 CSV）")
+    segment.add_argument("--spaces", default="base,tuned", help="embedding 空间：base、tuned 或 base,tuned（默认 base,tuned；分别计算不混用）")
+    segment.add_argument("--low-threshold", type=float, default=0.40, help="低于该映射分的窗口不生成候选（默认 0.40，非正式阈值）")
+    segment.add_argument("--high-threshold", type=float, default=0.70, help="大于等于该映射分为 high 带（默认 0.70；仅摘要，不自动发布）")
+    segment.add_argument("--min-interval-ms", type=int, default=3000, help="候选最短时长 ms（默认 3000；更短丢弃）")
+    segment.add_argument("--max-interval-ms", type=int, default=30000, help="候选最长时长 ms（默认 30000；更长在最低分窗口边界切开）")
+    segment.add_argument("--max-gap-ms", type=int, default=0, help="允许桥接的未覆盖间隙 ms（默认 0）")
+    segment.add_argument("--references-manifest", required=True, help="参考集 manifest JSON（如 model_data\\audio_references\\temporary-cc0-3-v1.json）")
+    segment.add_argument("--scores-cache-dir", default=None, help="逐窗分数缓存目录（由调用方传入；不传则不读不写缓存）")
+    segment.add_argument("--device", dest="segment_device", default=None, metavar="cpu|cuda", help="推理设备 cpu|cuda（默认继承全局 --device，即 cpu；可放在子命令后）")
+    segment.add_argument("--batch-size", type=int, default=8, help="每批窗口数（默认 8）")
+    segment.add_argument("--model-dir", dest="segment_model_dir", default=None, help="模型资产目录（默认继承全局 --model-dir）")
+    segment.add_argument("--threads", dest="segment_threads", type=int, default=None, help="torch CPU 线程数（默认继承全局 --threads）")
+    segment.add_argument("--out", default=None, help="JSON 输出路径（默认 stdout）")
+    segment.set_defaults(func=cmd_segment)
     return parser
 
 

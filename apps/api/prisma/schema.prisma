@@ -1,7 +1,7 @@
 // 模块：Prisma schema（核心业务表 + 管理员终判 + 共享审计 + 视频窗口）
-// 职责：定义 role / user / data_pose / annotation_result / salary_counter 核心表、data_video 视频窗口表、admin_annotation_result 管理员终判表与 audit_log 共享审计表；每个表与字段的中文说明与数据库 COMMENT 同步。
-// 边界：data_video 只记录切片元数据；annotation_result 五人列 + user_id 追责 + 当前最终 label；2027-01-02 新增五人抄送、管理员终判与共享审计及预留权限；不含音频表、返工、金额薪资等后续扩展表。
-// 关联：docs/数据模型对齐.md、docs/adr/ADR-0008、ADR-0009、ADR-0022、ADR-0023、ADR-0026、ADR-0027、ADR-0028；旧 T03b-1 六表方案已作废。
+// 职责：定义 role / user / data_pose / annotation_result / salary_counter 核心表、data_video 视频窗口表、admin_annotation_result 管理员终判表、audit_log 共享审计表、音频两表 data_audio/audio_result 与姿态小集群 pose_cluster；每个表与字段的中文说明与数据库 COMMENT 同步。
+// 边界：data_video 只记录切片元数据；annotation_result 五人列 + user_id 追责 + 当前最终 label；音频仅 data_audio（候选区间）+ audio_result（五票宽表/最终 label），不建音频来源/策略/任务表；不含返工、金额薪资等后续扩展表。
+// 关联：docs/数据模型对齐.md、docs/adr/ADR-0008、ADR-0009、ADR-0022、ADR-0023、ADR-0026、ADR-0027、ADR-0028、ADR-0031、ADR-0032；旧 T03b-1 六表方案已作废。
 
 generator client {
   provider = "prisma-client"
@@ -75,6 +75,11 @@ model User {
   annotationResults AnnotationResult[]
   salaryCounter     SalaryCounter?
   adminAnnotationResults AdminAnnotationResult[]
+  audioResultsLabeler1 AudioResult[] @relation("AudioResultLabeler1")
+  audioResultsLabeler2 AudioResult[] @relation("AudioResultLabeler2")
+  audioResultsLabeler3 AudioResult[] @relation("AudioResultLabeler3")
+  audioResultsLabeler4 AudioResult[] @relation("AudioResultLabeler4")
+  audioResultsLabeler5 AudioResult[] @relation("AudioResultLabeler5")
 
   @@index([roleId])
   @@index([status])
@@ -95,12 +100,19 @@ model DataPose {
   videoUrl    String   @map("video_url") @db.Text
   /// 对应 data_video.video_id，唯一外键；一窗一行
   videoId     Int      @unique @map("video_id")
+  /// 所属姿态小集群 FK → pose_cluster.cluster_id；旧/测试窗口可为空
+  clusterId   String?  @map("cluster_id") @db.Uuid
+  /// 集群内窗口序号（1–5，按 start_ms/video_id 顺序）；与 cluster_id 同空同有
+  clusterSeq  Int?     @map("cluster_seq") @db.SmallInt
   /// 窗口行创建时间
   createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
 
   annotationResult AnnotationResult?
   video            DataVideo        @relation(fields: [videoId], references: [videoId], onDelete: Restrict)
+  cluster          PoseCluster?     @relation(fields: [clusterId], references: [clusterId], onDelete: Restrict)
 
+  @@unique([clusterId, clusterSeq])
+  @@index([clusterId])
   @@map("data_pose")
 }
 
@@ -265,3 +277,91 @@ model DataVideo {
   @@index([rawVideo])
   @@map("data_video")
 }
+
+/// 姿态小集群（按秒数+体型分组，每 5 个连续窗口一组；用于导航与后续领取单位，不改变每窗五票）
+model PoseCluster {
+  /// 小集群 UUID 主键
+  clusterId      String   @id @default(dbgenerated("gen_random_uuid()")) @map("cluster_id") @db.Uuid
+  /// 切分秒数（1–10 的整数；同秒数+体型为一个方案）
+  segmentSeconds Int      @map("segment_seconds")
+  /// 宠物体型：small=小型，large=大型
+  petSize        String   @map("pet_size") @db.VarChar(8)
+  /// 同方案内从 1 开始的集群序号；追加只增号，不重排
+  clusterNo      Int      @map("cluster_no")
+  /// 集群创建时间
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  dataPoses DataPose[]
+
+  @@unique([segmentSeconds, petSize, clusterNo])
+  @@map("pose_cluster")
+}
+
+/// 音频候选区间表（模型按 embedding 相似度找到的待标注区间；整段源文件流式读取，不存永久切片）
+model DataAudio {
+  /// 音频候选区间 UUID 主键（导出 audio_id）
+  audioId         String   @id @default(dbgenerated("gen_random_uuid()")) @map("audio_id") @db.Uuid
+  /// 源视频/音频文件受管路径（不复制原件，不存永久切片）
+  source          String   @db.Text
+  /// 候选区间起始毫秒（含；导出为 segment_at）
+  startMs         Int      @map("start_ms")
+  /// 候选区间结束毫秒（不含；导出为 segment_end）
+  endMs           Int      @map("end_ms")
+  /// 候选区间相似度映射分（(S+1)/2，0–1；仅用于筛选/展示，不是真值）
+  score           Float    @db.DoublePrecision
+  /// 相似度所用 embedding 空间：base=冻结 BEATs，tuned=微调狗头；两空间不混算
+  embeddingSpace  String   @map("embedding_space") @db.VarChar(8)
+  /// 候选区间写入时间
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  audioResult AudioResult?
+
+  @@unique([source, startMs, endMs, embeddingSpace])
+  @@index([source])
+  @@index([embeddingSpace, score])
+  @@map("data_audio")
+}
+
+/// 音频标注结果宽表（一音频候选一行；五票原始标签 + 对应标注人 + 当前最终 label；仿姿态标注，本轮只建表）
+model AudioResult {
+  /// 音频候选区间 ID（主键兼 FK → data_audio.audio_id）
+  audioId         String  @id @map("audio_id") @db.Uuid
+  /// 五票原始标签之一（槽位1；建议标签如犬吠/低吼/呜咽/尖细叫声）
+  labeler1        String? @map("labeler_1") @db.VarChar(20)
+  /// 五票原始标签之一（槽位2；建议标签如犬吠/低吼/呜咽/尖细叫声）
+  labeler2        String? @map("labeler_2") @db.VarChar(20)
+  /// 五票原始标签之一（槽位3；建议标签如犬吠/低吼/呜咽/尖细叫声）
+  labeler3        String? @map("labeler_3") @db.VarChar(20)
+  /// 五票原始标签之一（槽位4；建议标签如犬吠/低吼/呜咽/尖细叫声）
+  labeler4        String? @map("labeler_4") @db.VarChar(20)
+  /// 五票原始标签之一（槽位5；建议标签如犬吠/低吼/呜咽/尖细叫声）
+  labeler5        String? @map("labeler_5") @db.VarChar(20)
+  /// 槽位1标注人 user_id（FK → user；与标签同空同有）
+  labeler1UserId  String? @map("labeler_1_user_id") @db.Uuid
+  /// 槽位2标注人 user_id（FK → user；与标签同空同有）
+  labeler2UserId  String? @map("labeler_2_user_id") @db.Uuid
+  /// 槽位3标注人 user_id（FK → user；与标签同空同有）
+  labeler3UserId  String? @map("labeler_3_user_id") @db.Uuid
+  /// 槽位4标注人 user_id（FK → user；与标签同空同有）
+  labeler4UserId  String? @map("labeler_4_user_id") @db.Uuid
+  /// 槽位5标注人 user_id（FK → user；与标签同空同有）
+  labeler5UserId  String? @map("labeler_5_user_id") @db.Uuid
+  /// 当前最终标签（下游导出 label；未定稿为 NULL；不替代五票原始列）
+  label           String? @db.VarChar(20)
+
+  audio           DataAudio @relation(fields: [audioId], references: [audioId], onDelete: Restrict, onUpdate: Cascade)
+  labeler1User    User?     @relation("AudioResultLabeler1", fields: [labeler1UserId], references: [userId], onDelete: Restrict, onUpdate: Cascade)
+  labeler2User    User?     @relation("AudioResultLabeler2", fields: [labeler2UserId], references: [userId], onDelete: Restrict, onUpdate: Cascade)
+  labeler3User    User?     @relation("AudioResultLabeler3", fields: [labeler3UserId], references: [userId], onDelete: Restrict, onUpdate: Cascade)
+  labeler4User    User?     @relation("AudioResultLabeler4", fields: [labeler4UserId], references: [userId], onDelete: Restrict, onUpdate: Cascade)
+  labeler5User    User?     @relation("AudioResultLabeler5", fields: [labeler5UserId], references: [userId], onDelete: Restrict, onUpdate: Cascade)
+
+  @@index([labeler1UserId])
+  @@index([labeler2UserId])
+  @@index([labeler3UserId])
+  @@index([labeler4UserId])
+  @@index([labeler5UserId])
+  @@index([label])
+  @@map("audio_result")
+}
+

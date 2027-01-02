@@ -1,13 +1,14 @@
 /**
  * 模块：切分计划执行器（CSV 切分可靠性 · 2027-01-02）
- * 职责：按已审计划在 staging 逐窗生成 txt/clips/posters 并记录哈希；全部就绪后无覆盖发布到输出组并校验；最后用单个数据库事务写入 data_video/data_pose；支持持久 manifest 断点续切、续发布、启动对账和只清理本计划可证文件。
- * 边界：只按 windows.jsonl 执行，不重新规划；不覆盖已有目标；不写计划状态（由 planRunner 写）；不修改 data_pose/data_video 以外的表；staging 在 DB 提交前始终保留，registry 失败不判数据失败。
- * 关联：split/planStore.ts、split/executionState.ts、split/planRunner.ts、split/groups.ts、media/poseClipper.ts、db/prisma.ts、ADR-0021。
+ * 职责：按已审计划在 staging 逐窗生成 txt/clips/posters 并记录哈希；全部就绪后无覆盖发布到输出组并校验；最后用单个数据库事务写入 data_video/data_pose，并在同事务内按方案 (segment_seconds, pet_size) 为新窗口每 5 个一组新建 pose_cluster 与 cluster_id/cluster_seq；支持持久 manifest 断点续切、续发布、启动对账和只清理本计划可证文件。
+ * 边界：只按 windows.jsonl 执行，不重新规划；不覆盖已有目标；不写计划状态（由 planRunner 写）；只修改本计划新增行，绝不重排旧集群、不补旧短尾、不改已有 data_pose 的 cluster 字段；staging 在 DB 提交前始终保留，registry 失败不判数据失败。
+ * 关联：split/planStore.ts、split/executionState.ts、split/planRunner.ts、split/groups.ts、media/poseClipper.ts、media/poseClusters.ts、db/prisma.ts、ADR-0021、ADR-0032。
  */
 import { link, mkdir, readFile, rm, stat } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { prisma } from '../db/prisma.ts'
+import { countPoseClusters, nextPoseClusterNo, planPoseClusterSlots } from '../media/poseClusters.ts'
 import { cutWindowClip, renderWindowPoster } from '../media/poseClipper.ts'
 import { assertManagedOutputRoot, groupDirOf, readGroupSnapshot, writeRegistry } from './groups.ts'
 import {
@@ -413,10 +414,36 @@ async function inspectDb(txtIds: string[]): Promise<DbState> {
 }
 
 async function commitPlanRows(plan: PlanDocument, items: ExecWindow[]): Promise<void> {
+  // 分组/编号在内存中预先算好：新窗口按 startMs 升序（同值保持计划顺序），每 5 个开一个新集群；旧集群不参与也不改动。
+  const slots = planPoseClusterSlots(items.map((item) => ({ startMs: item.window.startMs })))
+  const clusterCount = countPoseClusters(items.length)
   await prisma.$transaction(
     async (tx) => {
-      for (const item of items) {
+      const clusterIds: string[] = []
+      if (clusterCount > 0) {
+        // 追加只从当前方案 max(cluster_no)+1 开始建新集群；旧短尾不补齐，已有行不改写。
+        const aggregate = await tx.poseCluster.aggregate({
+          where: { segmentSeconds: plan.params.windowSeconds, petSize: plan.params.petSize },
+          _max: { clusterNo: true },
+        })
+        const firstClusterNo = nextPoseClusterNo(aggregate._max.clusterNo)
+        for (let offset = 0; offset < clusterCount; offset += 1) {
+          const cluster = await tx.poseCluster.create({
+            data: {
+              segmentSeconds: plan.params.windowSeconds,
+              petSize: plan.params.petSize,
+              clusterNo: firstClusterNo + offset,
+            },
+            select: { clusterId: true },
+          })
+          clusterIds.push(cluster.clusterId)
+        }
+      }
+      for (const [index, item] of items.entries()) {
         const window = item.window
+        const slot = slots[index]
+        const clusterId = slot ? (clusterIds[slot.clusterOffset] ?? null) : null
+        if (!slot || !clusterId) throw new Error('姿态小集群分配失败，拒绝写入不完整的集群字段')
         const created = await tx.dataVideo.create({
           data: {
             rawVideo: window.videoName,
@@ -438,6 +465,8 @@ async function commitPlanRows(plan: PlanDocument, items: ExecWindow[]): Promise<
             endMs: BigInt(window.endMs),
             videoUrl: item.clipUrl,
             videoId: created.videoId,
+            clusterId,
+            clusterSeq: slot.clusterSeq,
           },
         })
       }

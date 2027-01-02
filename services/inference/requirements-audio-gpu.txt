@@ -1,0 +1,13 @@
+# 音频分析 GPU 环境依赖（与 CPU venv 分开；仅在显式选择 GPU 时使用）
+# 本机实测：Windows x64、Python 3.13.15、RTX 3050 Laptop 4GB、驱动 610.91；torch/torchaudio 2.7.1+cu128。
+# 建议独立虚拟环境 runtime-data/audio-gpu/venv（不入库）；API 默认 device=cuda，CUDA 不可用会明确失败，不静默回退 CPU。
+# 安装（仓库根）：
+#   E:\miniconda3\python.exe -m venv runtime-data\audio-gpu\venv
+#   runtime-data\audio-gpu\venv\Scripts\python.exe -m pip install -r services\inference\requirements-audio-gpu.txt
+# 如官方源较慢，可用可信的 PyTorch 轮子镜像，但必须保持相同版本/文件大小；不要在文档中写凭据。
+--extra-index-url https://download.pytorch.org/whl/cu128
+torch==2.7.1+cu128
+torchaudio==2.7.1+cu128
+numpy==2.6.0
+soundfile==0.14.0
+av==19.2.0

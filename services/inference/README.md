@@ -1,6 +1,6 @@
 # inference（Python GPU 服务）
 
-> 状态：2026-12-24 新增 **GPU 离线切片 FastAPI 服务**（`main.py`）；2026-12-25 按用户决定保留为独立服务（不放到 apps/ 一级）；**2027-01-02 新增音频 Phase 0 本地 CLI 包（`audio_dog/`）**：仅离线校准/管线验证，不启动 HTTP 服务、不接数据库；音频表/API/页面尚未实现。批量 PyTorch 推理服务仍为规划中。
+> 状态：2026-12-24 新增 **GPU 离线切片 FastAPI 服务**（`main.py`）；2026-12-25 按用户决定保留为独立服务（不放到 apps/ 一级）；**2027-01-02 新增音频 `audio_dog` CLI 包**（Phase 0 + `segment` embedding-only 候选切分）：不启动 HTTP 服务、不直接接数据库；由 Node 音频工作台以子进程调用并写 `data_audio`。音频两表/API 页面已实现候选框架，五票/管理员终判/正式阈值尚未实现。批量 PyTorch 推理服务仍为规划中。
 
 ## 当前内容
 
@@ -11,9 +11,10 @@
   - 单进程 `asyncio.Lock` 串行；**不引入 Redis 队列**；无 CPU 回退。
 - `requirements.txt`：`fastapi`、`uvicorn`、`python-dotenv`。
 - `.env.example`：`GPU_ID`（默认 0，从 0 开始的 NVIDIA 设备编号）、可选 `FFMPEG_BIN`、`GPU_SPLIT_CLIP_TIMEOUT_SECONDS`（默认 300）。实际 `.env` 不入库。
-- `audio_dog/`（2027-01-02 音频 Phase 0）：独立 Python 包 + 最小 vendored BEATs 代码，提供 `verify-assets`/`analyze`/`pairwise`/`score-refs` CLI；加载 `model_data/audio_model` 的共享 BEATs + 活跃狗头 `dog-v2-beats6-20261209` + 门控，验证 10 项资产 SHA，输出 base/tuned 768 维 embedding、门控/四分类、临时参考 raw cosine/`(S+1)/2` 映射与 JSON/JSONL/CSV/耗时；不设置正式阈值、不访问数据库、不写人工标注；详见 [audio_dog/README.md](audio_dog/README.md) 与 [音频 Phase 0 报告](../../docs/音频Phase0-模型相似度实验.md)。
-- `requirements-audio.txt`：音频 Phase 0 的独立 CPU 依赖（`torch==2.7.1+cpu`、`torchaudio==2.7.1+cpu`、`numpy`、`soundfile`、`av`），只装到独立 venv（如 `runtime-data/audio-poc/venv`），不混入 GPU 切片依赖。
-- 后续规划：同目录未来可再加 PyTorch 批量推理（`inference_result`），但不得触碰人工标注写入/计数/鉴权；当前为 GPU 切片 + 音频 Phase 0 本地实验工具。
+- `audio_dog/`（2027-01-02）：独立 Python 包 + 最小 vendored BEATs 代码，提供 `verify-assets`/`analyze`/`pairwise`/`score-refs` 与新增 `segment` CLI。Phase 0 命令输出 base/tuned 768 维 embedding、门控/四分类、临时参考 raw cosine/`(S+1)/2` 映射；`segment` 只用 embedding（不用门控/分类输出）、base/tuned 分开、文件夹/文件输入不读 CSV、阈值/区间可调、逐窗分数缓存；加载 `model_data/audio_model` 的 10 项资产并 SHA 校验；不设置正式阈值、不访问数据库、不写人工标注。详见 [audio_dog/README.md](audio_dog/README.md)、[音频 PRD v0.3](../../docs/PRD/PRD_音频标注系统_核心功能模块方案_v0.3.md)、[ADR-0031](../../docs/adr/ADR-0031-音频两表与候选区间切分.md)。
+- `requirements-audio.txt`：CPU 依赖（`torch==2.7.1+cpu`、`torchaudio==2.7.1+cpu`、`numpy`、`soundfile`、`av`），只装到独立 venv（如 `runtime-data/audio-poc/venv`），不混入 GPU 切片依赖。
+- `requirements-audio-gpu.txt`：GPU 音频依赖（`torch==2.7.1+cu128`、`torchaudio==2.7.1+cu128`、`numpy`、`soundfile`、`av`），实测装到独立 `runtime-data/audio-gpu/venv`（RTX 3050 Laptop 4GB、驱动 610.91；CUDA 可用）。API 默认使用该 GPU venv，CUDA 不可用明确失败、不静默回退；两个 venv 均不入库。
+- 后续规划：同目录未来可再加 PyTorch 批量推理（`inference_result`），但不得触碰人工标注写入/计数/鉴权；当前为 GPU 切片 + 音频 `audio_dog`（候选切分由 API 子进程调用）。
 
 ## 运行
 
@@ -27,9 +28,12 @@ pnpm dev:inference
 
 默认监听 `http://127.0.0.1:8001`；主 API 用环境变量 `GPU_SPLIT_URL` 调用（默认同地址，`apps/api/.env.example` 有示例）。需要本机 NVIDIA GPU、驱动、支持 `h264_nvenc` 的 ffmpeg；中文/空格路径可直接传。
 
-### 音频 Phase 0（2027-01-02，不并入 `pnpm dev`）
+### 音频 `audio_dog`（2027-01-02，不并入 `pnpm dev`）
 
-在独立 venv 中安装 `services/inference/requirements-audio.txt` 后，设置 `PYTHONPATH=services\inference`，运行 `python -m audio_dog verify-assets|analyze|pairwise|score-refs`；完整命令、参数与输出契约见 [audio_dog/README.md](audio_dog/README.md)。该工具仅本地 CPU/可选 CUDA 实验使用，不得作为上线音频服务；真实视频只读、不写入仓库。正式 10 条参考音频未提供，临时参考结果不得用于阈值校准。
+- CPU：在独立 venv 中安装 `requirements-audio.txt`（如 `runtime-data/audio-poc/venv`）；GPU：安装 `requirements-audio-gpu.txt` 到独立 `runtime-data/audio-gpu/venv`（实测 cu128）。
+- 设置 `PYTHONPATH=services\inference`，运行 `python -m audio_dog verify-assets|analyze|pairwise|score-refs`（Phase 0 兼容）或 `segment <文件或文件夹...> --spaces base,tuned --low-threshold ... --high-threshold ... --min-interval-ms ... --max-interval-ms ... --references-manifest ... --scores-cache-dir ... --device cuda|cpu`；完整命令、参数、缓存与 JSON 契约见 [audio_dog/README.md](audio_dog/README.md)。
+- Node 音频工作台（`apps/api/src/audio/`、`/app/audio`）以子进程调用 `segment` 并写 `data_audio`；模型推理不在 Fastify 进程内，`audio_dog` 不直接接数据库、不写人工标注。真实文件夹/视频只读、不写入仓库；正式 10 条参考音频未提供，临时参考结果不得用于阈值校准，默认 0.40/0.70 仅为经验值。
+- 本机 GPU 实测：RTX 3050 4GB、2 段真实视频（9.728s、170.24s）冷缓存约 9.5–11.2s，170s 前向约 2.02s，显存峰值约 789 MiB；仅单任务验证，不代表生产线并发。
 
 ## 边界
 
@@ -42,6 +46,6 @@ pnpm dev:inference
 
 1. [ADR-0013 GPU 切片服务回退到 services/inference](../../docs/adr/ADR-0013-GPU切片服务回退到services-inference.md)
 2. [ADR-0011 GPU 离线切片 FastAPI 服务](../../docs/adr/ADR-0011-GPU离线切片FastAPI服务.md)
-3. [ADR-0030 音频 Phase 0 嵌入实验与模型资产入库](../../docs/adr/ADR-0030-音频Phase0嵌入实验与模型资产入库.md)、[音频 PRD v0.2](../../docs/PRD/PRD_音频标注系统_核心功能模块方案_v0.2.md)
-3. [ADR-0004 语言边界](../../docs/adr/ADR-0004-语言边界.md)
-4. 根 [AGENTS.md](../../AGENTS.md) 与 [apps/api/README.md](../../apps/api/README.md)
+3. [ADR-0030 音频 Phase 0 嵌入实验与模型资产入库](../../docs/adr/ADR-0030-音频Phase0嵌入实验与模型资产入库.md)、[ADR-0031 音频两表与候选区间切分](../../docs/adr/ADR-0031-音频两表与候选区间切分.md)、[音频 PRD v0.3](../../docs/PRD/PRD_音频标注系统_核心功能模块方案_v0.3.md)
+4. [ADR-0004 语言边界](../../docs/adr/ADR-0004-语言边界.md)
+5. 根 [AGENTS.md](../../AGENTS.md) 与 [apps/api/README.md](../../apps/api/README.md)

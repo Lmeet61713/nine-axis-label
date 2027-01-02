@@ -2,7 +2,8 @@
 
 模块名：audio_dog.scoring
 职责：实现 base/tuned 两个嵌入空间的 L2 归一化、窗口/片段嵌入、pairwise 余弦、
-     临时参考集 raw cosine 与 ``(S + 1) / 2`` 映射分（mean/max/top-k/质心）以及简单统计/AUC。
+     临时参考集 raw cosine 与 ``(S + 1) / 2`` 映射分（mean/max/top-k/质心）、
+     segment 默认的逐窗均值参考评分（mean_reference_window_scores）以及简单统计/AUC。
 边界：纯数值计算，不加载模型、不读文件、不写数据库；base 与 tuned 是不同空间，调用方必须分空间计算。
      参考集聚合默认均值，另给 max/top-k/质心对照；本模块不做阈值判定，0.40/0.70 仅为待校准初值。
 关联：docs/PRD/PRD_音频标注系统_核心功能模块方案_v0.2.md §4.3/§4.5；docs/音频Phase0-模型相似度实验.md
@@ -109,6 +110,30 @@ def aggregate_reference_scores(
         "per_reference_raw": similarities,
         "raw": raw,
         "mapped": mapped,
+    }
+
+
+def mean_reference_window_scores(query_windows: np.ndarray, reference_embeddings: np.ndarray) -> dict:
+    """逐窗计算对参考集的均值相似度（segment 候选切分默认聚合；纯数值）。
+
+    约定：查询窗嵌入逐窗 L2 归一化；每条参考传入其片段嵌入（见 clip_embedding_from_windows），
+    函数内再次 L2 归一化后求余弦 s_i = cos(q, r_i)；对参考取算术平均 S = mean_i(s_i)，
+    映射分 score = (S + 1) / 2。raw S 仅作为内部/缓存证据返回，不写候选或数据库。
+    不做阈值判定；阈值与候选合并由 audio_dog.segmentation 处理。
+    """
+    queries = l2_normalize(_as_matrix(query_windows, "query windows"))
+    references = l2_normalize(_as_matrix(reference_embeddings, "reference embeddings"))
+    if queries.shape[1] != references.shape[1]:
+        raise ValueError(f"embedding dimensions differ: {queries.shape[1]} vs {references.shape[1]}")
+    per_reference_raw = np.clip(queries @ references.T, -1.0, 1.0)
+    raw_mean = per_reference_raw.mean(axis=1)
+    mapped = raw_to_mapped(raw_mean)
+    return {
+        "reference_count": int(references.shape[0]),
+        "query_window_count": int(queries.shape[0]),
+        "per_reference_raw": per_reference_raw,
+        "raw_mean": raw_mean,
+        "score": mapped,
     }
 
 
@@ -226,6 +251,7 @@ __all__ = [
     "clip_embedding_from_windows",
     "cosine_similarity",
     "l2_normalize",
+    "mean_reference_window_scores",
     "pairwise_analysis",
     "raw_to_mapped",
     "roc_auc",

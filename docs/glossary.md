@@ -15,14 +15,23 @@
 | 共享审计 | `audit_log` | 单张只增审计表：标注/管理员终判/角色权限触发器 + 登录、改密、建号、注销、CSV 计划应用白名单事件；拒绝 UPDATE/DELETE/TRUNCATE（DB owner 仍可绕过） | ADR-0023、ADR-0026 |
 | 审计操作者 | `actor_user_id` / `db_user` | 应用事务内设置 `app.actor_user_id`；直接 SQL 改库 actor 为空但记录数据库用户；已删账号历史 actor 仍保留 user_id（不建 FK） | ADR-0023、ADR-0026 |
 | 超管审计记录页 | `/app/audit` / `GET /api/audit-logs` | 仅 active `super_admin` 可查询/查看（未登录 401、其他角色 403）；支持实体/动作/操作者/日期过滤、分页、展开 old/new JSON；只读 | ADR-0026 |
-| 预留数据导出权限 | `can_export_data` / `canExportData` | 二级固定权限（预留），当前仅 `super_admin` 为 true；导出功能/页面尚未实现 | ADR-0027 |
-| 预留账号创建管理权限 | `can_manage_users` / `canManageUsers` | 二级固定权限（预留），当前仅 `super_admin` 为 true；`GET/POST /api/auth/users` 按此校验，完整账号管理页面/停用/重置密码尚未实现 | ADR-0026、ADR-0027 |
+| 数据导出权限 | `can_export_data` / `canExportData` | 二级固定权限（预留），当前仅 `super_admin` 为 true；通用导出尚未实现。音频已定稿结果导出 `GET /api/audio/results/export` 暂按超管硬隔离，不使用此权限位 | ADR-0027、ADR-0031 |
+| 账号创建管理权限 | `can_manage_users` / `canManageUsers` | 二级固定权限，当前仅 `super_admin` 为 true；`GET/POST/PATCH /api/auth/users` 与 `/app/accounts` 按此校验，支持建号、停用/启用、重置密码、改显示名；不硬删除/不改角色（见账号管理） | ADR-0026、ADR-0027、ADR-0033 |
 | UTC 连接会话 | `options: '-c timezone=UTC'` | API 的 Prisma PG 连接固定会话 UTC，避免本地 +08 时区导致读取与日期筛选快 8 小时；不改服务器时区与历史数据，落实 ADR-0002 | ADR-0029 |
-| 小集群（提案，未实现） | `pose_cluster` / `data_pose.cluster_id` / `cluster_seq` | 建议按时间顺序每 N=5 个姿态窗口生成不可变导航/分组单元（追加不重排、允许短尾），保留每窗五票；不是“一集群一人标一次即定稿”，本轮不建表/不写码 | 待评审（交接文档提案） |
-| 音频 Phase 0 | `services/inference/audio_dog` | 2027-01-02 离线 POC：最小受管模型资产（BEATs+活跃 dog-v2 头+门控，SHA 校验）、17 段 BigSoundBank CC0 样例、3 条临时参考、CLI 输出 base/tuned embedding/门控/四分类/pairwise/参考分与耗时；不建音频表/API/页面，不设正式阈值，正式 10 条参考仍缺 | ADR-0030、音频报告 |
+| 姿态小集群 | `pose_cluster` / `data_pose.cluster_id` / `cluster_seq` | 按 `(segment_seconds, pet_size)` 方案每 5 个连续窗口分一组（允许短尾），是导航与未来领取单位；旧/测试窗口可为空。追加切分只增新集群、不重排旧集群/不补短尾；不改变每窗五票，不做领取/租约/锁；业务库 227 窗回填 46 组 | ADR-0032 |
+| 音频 Phase 0（历史） | `services/inference/audio_dog` | 2027-01-02 离线 POC：最小受管模型资产（BEATs+活跃 dog-v2 头+门控，SHA 校验）、17 段 CC0 样例、3 条临时参考、CLI 输出 base/tuned embedding/门控/四分类/pairwise/参考分与耗时；Phase 0 时未建音频表/API/页面。当前产品规则以音频 PRD v0.3 为准（不用门控/分类输出） | ADR-0030、音频 PRD v0.3 |
 | base / tuned 嵌入 | `beats-as2m-frozen-12l-mean-768-v1` / `dog-v2-beats6-tuned-12l-mean-768-v1` | 两个不同的 768 维空间：base 为冻结 12 层 BEATs 均值池化；tuned 为冻结前 6 层 + 微调后 6 层尾部；不得混用/跨空间比较 | ADR-0030 |
 | 临时参考集 | `temporary_reference` / `is_official_reference_set=false` | Phase 0 用 D02/D04/D10 三条 CC0 样例验证相似度管线，已从查询集排除；不是用户正式 10 条参考，不得用于阈值校准/验收 | ADR-0030、audio_samples README |
-| 受管 Inbox（设计，未实现） | 受管根下 `inbox/` | 未来音频导入首选：超管把完整源放入固定受管 Inbox → 校验哈希/音轨/时长 → 采纳到受管源并登记，不接受客户端任意路径/默认浏览器大上传；仅 PRD v0.2 §4.8 设计，未建表/API/页面 | 音频 PRD v0.2 |
+| 受管 Inbox（历史设计） | 受管根下 `inbox/` | PRD v0.2 的导入设想；v0.3 已按用户修订改为“只扫描受管文件夹、不传 CSV、不建来源/Inbox 表”，未实现也不作为当前路线 | 音频 PRD v0.2（历史）/v0.3 |
+| 音频候选工作台 | `/app/audio`、`/api/audio/*` | 仅超级管理员的音频候选界面/接口：扫描受管文件夹、选择 base/tuned、调阈值/区间、默认 GPU 提交、轮询内存任务、查看候选并按源 Range 预览；不提供五票/终判/发布，不传 CSV、不落永久切片；任务队列重启丢失（候选保留） | ADR-0031、PRD v0.3 |
+| 音频候选区间 | `data_audio` | 模型按 embedding 参考相似度找到的候选：`source` 受管路径、`start_ms`/`end_ms` 源时间轴、`score=(S+1)/2` 0–1、`embedding_space` base/tuned；同源同空间重跑可替换，但存在 `audio_result` 时整任务拒绝覆盖；不建 audio_source/策略表 | ADR-0031 |
+| 音频结果宽表 | `audio_result` | 一音频候选一行：`audio_id` PK/FK、`labeler_1..5`、`labeler_1..5_user_id`、`label` 最终标签（12 列，仿姿态）；本轮只建表/审计触发器/导出接口，**未写入业务数据**；五票/终判待后续另立 ADR | ADR-0031 |
+| segment（音频候选切分） | `audio_dog segment` | 只用 embedding（不用门控/四分类输出）；固定 3s 窗/1.5s 步长；对每条参考归一化余弦取均值 S、映射 `(S+1)/2`；低阈值以下丢弃、低–高/高档候选都保留、不自动发布；按覆盖率合并、最短丢弃、最长在最低分窗边界切开；结果可映射 data_audio，raw cosine 只留缓存 | ADR-0031、audio_dog README |
+| embedding 空间 | `embedding_space` / `base` / `tuned` | base=冻结 BEATs 12 层均值 768d；tuned=活跃 dog-v2 尾部 768d；两个空间独立算分/存候选，不能混用或跨空间比较；界面默认都选，可只选一个 | ADR-0030、ADR-0031 |
+| 逐窗分数缓存 | `runtime-data/audio-analysis/score-cache/` | 保存每源/空间的逐窗 raw cosine 与映射分，key 含源路径/大小/mtime、空间/模型/参考集/runtime，阈值与 min/max/gap 不参与 key；改阈值命中缓存不重跑模型；CPU/GPU 缓存不互通；缓存失败只 warning，不入库 | ADR-0031 |
+| 自动备份 / 14 天保留 | `scripts/backup-db.mjs`、`NineAxisLabel-DailyBackup` | 每日 03:30 生成整库 `pg_dump -Fc` 外部文件（非表）+ `.sha256`，`pg_restore -l` 校验，失败不清理；只清理 automatic 下超过 14 天的 auto 命名备份，不删迁移前手工备份；媒体/模型/源文件不在 dump；无异地/加密/PITR | ADR-0034、备份指南 |
+| 账号管理 / 停用 | `/app/accounts`、`PATCH /api/auth/users/:userId`、`user.status` | 超管可建号、停用/启用、重置密码、改显示名；不能硬删/改角色/自停用/停用最后一位 active 超管；审计 user/UPDATE 白名单；无状态 Cookie 不因重置密码吊销，停用期间 401、启用后未过期旧 Cookie 可恢复 | ADR-0033 |
+| 毫秒级剪切设计 | `docs/毫秒级视频剪切脚本设计.md` | 仅设计文档（未实现）；拟议 `--input/--start-ms/--end-ms/--output`、默认重编码、ffprobe 校验、失败清理与帧率精度边界；现有姿态 clipper 已传三位小数秒、CSV planner 仍整秒，CSV 毫秒窗另立变更 | ADR-0035 |
 
 ## 旧称映射说明
 
@@ -78,9 +87,9 @@
 | 单实例锁 | `db/instanceLock.ts` | `server.ts` 在监听前用独立 PostgreSQL 连接获取 session advisory lock；仅一个 API 实例可运行，第二个实例拒绝启动，连接丢失退出。计划创建/确认/取消等在本进程内另用生命周期互斥。不代表多实例高可用。 |
 | 逐窗 staging / 执行清单 | `execution-manifest.json`、staging 进度标记、`RECOVERY_PENDING` | CSV 切分按窗口把 txt/clips/posters 写入输出根外的 staging 并记录三份哈希；重启可续切/续发布。最终文件以同卷硬链接发布并逐文件校验后，才用一个数据库事务写 `data_video`/`data_pose`；DB 全有/全无/部分或不明按三态对账，部分或不明或清单损坏时保留现场并阻塞，不猜删。 |
 | AI 问答浮窗 | `AssistantWidget.vue`、`POST /api/assistant/ask` | 内部页 `/app` 右下角的全局单轮问答入口；仅 active 登录可用、每用户每分钟 10 次、20 秒超时；服务端调用外部 OpenAI 兼容模型（当前配置默认 DeepSeek `deepseek-flash`，密钥仅本地环境变量）。关闭即清空，不保存历史、不写业务数据、不返回引用/来源。**没有知识库、向量库、Markdown 入库或 RAG**；未配置密钥返回 503。 |
-| RAG（仍未实现） | — | 计划中的受管知识条目、检索、出处与拒答能力；当前仅有通用模型问答浮窗，不得对外称已具备知识库问答。 |
+| RAG（仍未实现） | Milvus / PostgreSQL 真值 | 计划中的受管知识条目、检索、出处与拒答能力；本机 Milvus v2.4.0 已只读连通（pymilvus 2.4.15，既有旧演示 collection 未动、未建新 collection/向量），按 RAG v0.2 计划以 PostgreSQL 存知识真值、Milvus 只做 active 版本的可重建向量索引，混合检索带出处；当前仍只有通用模型问答浮窗，不得对外称已具备知识库问答 | ADR-0036、RAG v0.2 |
 
 ## 口径冲突说明
 
-本文档仅为术语与字段口径速查。上表为 2027-01-02 当前实现口径，与旧版《PRD_视频标注管理系统_核心功能模块方案_v2.7》中多人标注/审核/计件/集群等旧术语冲突时，以当前 ADR-0008、ADR-0021~0025 与 [数据模型对齐.md](数据模型对齐.md) 为准；旧术语保留在上表作历史参考。2026-12-20 用户决定（三角色、入待训练池才计件、计件=计数器）见 ADR-0007。
+本文档仅为术语与字段口径速查。上表为 2027-01-02 当前实现口径，与旧版《PRD_视频标注管理系统_核心功能模块方案_v2.7》中多人标注/审核/计件/集群等旧术语冲突时，以当前 ADR-0008、ADR-0021~0036、音频 PRD v0.3 与 [数据模型对齐.md](数据模型对齐.md) 为准；旧术语保留在上表作历史参考。2026-12-20 用户决定（三角色、入待训练池才计件、计件=计数器）见 ADR-0007。
 
